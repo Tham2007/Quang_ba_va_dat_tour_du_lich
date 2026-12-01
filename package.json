@@ -2,15 +2,15 @@
   "name": "delta-travel-commercial",
   "version": "2.0.0",
   "description": "Delta Travel 2.0 - He Thong Quang Ba Va Dat Tour Du Lich (Node.js Express + SQLite)",
-  "main": "server.js",
+  "main": "Backend/server.js",
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
+    "start": "node Backend/server.js",
+    "dev": "node --watch Backend/server.js",
     "tunnel": "npx localtunnel --port 8000 --subdomain fancy-bobcats-juggle",
-    "test": "node test_node_server.js"
+    "test": "node Backend/tests/test_node_server.js"
   },
   "repository": {
     "type": "git",

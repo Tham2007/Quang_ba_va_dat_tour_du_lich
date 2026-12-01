@@ -39,8 +39,8 @@
   <link rel="stylesheet" href="assets/css/google-minimal.css">
 
   <!-- Hệ thống Đa ngôn ngữ (VI 🇻🇳 / EN 🇬🇧) & Dialogs Google Minimal -->
-  <script src="assets/js/controllers/i18n.js"></script>
-  <script src="assets/js/components/app-dialogs.js"></script>
+  <script src="modules/core/i18n.js"></script>
+  <script src="modules/core/app-dialogs.js"></script>
 </head>
 <body>
   <div id="deltaDataModeNotice" style="display: none;" role="status"></div>
@@ -2076,6 +2076,9 @@
         </div>
       </div>
       <div class="chatbot-header-actions">
+        <button class="chatbot-header-btn" id="chatbotExpandBtn" onclick="toggleChatbotWindow(false); openLargeAIChat();" title="Mở rộng toàn màn hình">
+          <i class="bi bi-arrows-fullscreen"></i>
+        </button>
         <button class="chatbot-header-btn" id="chatbotResetBtn" title="Làm mới cuộc hội thoại">
           <i class="bi bi-arrow-clockwise"></i>
         </button>
@@ -2131,31 +2134,31 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 
   <!-- Kết nối Backend API & Database -->
-  <script src="assets/js/services/api.js"></script>
-  <script src="assets/js/services/vietqr-service.js"></script>
+  <script src="modules/core/api.js"></script>
+  <script src="modules/payment/vietqr-service.js"></script>
 
   <!-- Cơ sở dữ liệu Tour & Voucher thuần Client -->
-  <script src="assets/js/models/data.js"></script>
+  <script src="modules/core/data.js"></script>
 
   <!-- Delta Google Minimal Luxury Dialogs -->
-  <script src="assets/js/components/app-dialogs.js"></script>
+  <script src="modules/core/app-dialogs.js"></script>
 
   <!-- Bộ điều khiển xử lý logic sự kiện & tính tiền -->
-  <script src="assets/js/controllers/main.js"></script>
+  <script src="modules/booking/main.js"></script>
 
   <!-- Bộ điều khiển Custom Dropdowns & Date Picker giấy tối giản -->
-  <script src="assets/js/controllers/custom-dropdowns.js"></script>
+  <script src="modules/core/custom-dropdowns.js"></script>
 
   <!-- Hệ thống Đăng ký, Đăng nhập & Quản lý Tài khoản -->
-  <script src="assets/js/controllers/auth.js"></script>
+  <script src="modules/auth/auth.js"></script>
 
   <!-- Trợ lý du lịch kết nối API nội bộ -->
-  <script src="assets/js/controllers/chatbot.js"></script>
+  <script src="modules/ai/chatbot.js"></script>
   <!-- Real same-origin FastAPI live bridge -->
-  <script src="assets/js/services/live-api-bridge.js"></script>
+  <script src="modules/core/live-api-bridge.js"></script>
   <!-- Trải nghiệm 3D Canvas cuộn trang & chữ nghệ thuật Parallax -->
-  <script src="assets/js/controllers/hero-3d.js"></script>
+  <script src="modules/core/hero-3d.js"></script>
   <!-- Google Motion & Animation Engine (Scroll Reveal, Spring Hover, Buttery Smooth UI) -->
-  <script src="assets/js/controllers/google-motion.js"></script>
+  <script src="modules/core/google-motion.js"></script>
 </body>
 </html>

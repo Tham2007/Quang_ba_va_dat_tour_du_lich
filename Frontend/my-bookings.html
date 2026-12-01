@@ -21,14 +21,14 @@
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <!-- Google Minimal Design System & Dialogs -->
   <link rel="stylesheet" href="assets/css/google-minimal.css">
-  <script src="assets/js/components/app-dialogs.js"></script>
+  <script src="modules/core/app-dialogs.js"></script>
 
   <!-- Đa ngôn ngữ (VI 🇻🇳 / EN 🇬🇧) -->
-  <script src="assets/js/controllers/i18n.js"></script>
+  <script src="modules/core/i18n.js"></script>
   <!-- Thư viện xuất vé điện tử PDF chuẩn A4 -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
   <!-- Dịch vụ Vé Điện Tử Luxury (Boarding Pass & 1D Barcode) & Hóa Đơn VAT Chuẩn -->
-  <script src="assets/js/services/ticket-invoice-service.js"></script>
+  <script src="modules/booking/ticket-invoice-service.js"></script>
 
   <style>
     :root {
@@ -431,8 +431,8 @@
     </div>
   </main>
 
-  <script src="assets/js/services/api.js"></script>
-  <script src="assets/js/services/vietqr-service.js"></script>
+  <script src="modules/core/api.js"></script>
+  <script src="modules/payment/vietqr-service.js"></script>
   <script>
     let allBookings = [];
     let currentSearch = "";
@@ -914,8 +914,8 @@
   </script>
 
   <!-- Kết nối API & Auth -->
-  <script src="assets/js/services/api.js"></script>
-  <script src="assets/js/services/vietqr-service.js"></script>
-  <script src="assets/js/controllers/auth.js"></script>
+  <script src="modules/core/api.js"></script>
+  <script src="modules/payment/vietqr-service.js"></script>
+  <script src="modules/auth/auth.js"></script>
 </body>
 </html>
