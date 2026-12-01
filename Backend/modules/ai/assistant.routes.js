@@ -179,7 +179,7 @@ function createAssistantRouter() {
       return res.json({
         answer: isEn
           ? "I apologize, but as Delta Travel's AI Concierge, I am exclusively dedicated to assisting with travel tours, vacation itineraries, pricing, and booking services for Delta Travel in Vietnam. I cannot respond to topics outside of travel and tourism."
-          : "Dạ xin lỗi bạn, tôi là Trợ lý AI Concierge của Delta Travel, tôi chỉ hỗ trợ tư vấn về tour du lịch, lịch trình, giá vé và dịch vụ đặt tour của Delta Travel tại Việt Nam. Tôi không thể phản hồi các nội dung ngoài phạm vi du lịch ạ.",
+          : "Dạ xin lỗi bạn, tôi là Trợ lý AI Concierge của Delta Travel, tôi chỉ hỗ trợ tư vấn về tour du lịch, lịch trình, giá vé và dịch vụ đặt tour của Delta Travel tại Việt Nam. Tôi không thể tư vấn các nội dung ngoài phạm vi du lịch ạ.",
         suggestedTours: [],
         mode: "smart_concierge",
         source: "Delta Travel Guardrail"
