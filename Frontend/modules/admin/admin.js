@@ -550,7 +550,6 @@ async function loadAdminDataFromSources() {
             });
             if (serverTours.length > 0) {
               AdminState.tours = serverTours;
-              if (typeof saveToursData === "function") saveToursData(serverTours, { notify: false });
               if (typeof renderCurrentTab === "function") renderCurrentTab();
             }
           }

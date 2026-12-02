@@ -2868,6 +2868,7 @@ window.addEventListener("languageChanged", () => {
 // Tự động đồng bộ dữ liệu tour & lịch khởi hành khi Admin cập nhật ở tab khác
 let __deltaLastCatalogSyncAt = 0;
 let __deltaSeenSyncTs = "";
+let __deltaCatalogRefreshTimer = null;
 try {
   __deltaSeenSyncTs = localStorage.getItem("delta_catalog_sync_ts") || "";
 } catch (_) {}
@@ -2917,9 +2918,17 @@ async function refreshPublicCatalogFromSync(fromFocus = false) {
   }
 }
 
+function schedulePublicCatalogRefresh() {
+  clearTimeout(__deltaCatalogRefreshTimer);
+  __deltaCatalogRefreshTimer = setTimeout(() => {
+    __deltaCatalogRefreshTimer = null;
+    refreshPublicCatalogFromSync(false);
+  }, 100);
+}
+
 window.addEventListener("storage", (e) => {
   if (["delta_catalog_sync_ts", "delta_tours_v3", "delta_schedules_v3"].includes(e.key)) {
-    refreshPublicCatalogFromSync(false);
+    schedulePublicCatalogRefresh();
   }
 });
 
