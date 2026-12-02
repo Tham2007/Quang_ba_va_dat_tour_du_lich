@@ -130,11 +130,6 @@ async function getPool(forceReconnect = false) {
     lastConnectionError = "Thiếu cấu hình máy chủ SQL Server (server/user/database)";
     return null;
   }
-  if (!SQL_SERVER_CONFIG.password) {
-    lastConnectionError = "Chưa cấu hình mật khẩu SQL Server (SQL_SERVER_PASS hoặc DELTA_MSSQL_PASSWORD)";
-    console.warn('[SQL SERVER SERVICE] Warning: Missing SQL Server password. Ensure SQL_SERVER_PASS or DELTA_MSSQL_PASSWORD is set in Render Environment Variables.');
-    return null;
-  }
   if (!forceReconnect && pool && (pool.connected !== false && typeof pool.request === 'function')) {
     // Nếu kết nối đã nhàn rỗi hơn 15 giây, kiểm tra ping trước khi trả về
     if (Date.now() - lastPingTime > 15000) {
@@ -148,6 +143,11 @@ async function getPool(forceReconnect = false) {
     } else {
       return pool;
     }
+  }
+  if (!SQL_SERVER_CONFIG.password) {
+    lastConnectionError = "Chưa cấu hình mật khẩu SQL Server (SQL_SERVER_PASS hoặc DELTA_MSSQL_PASSWORD)";
+    console.warn('[SQL SERVER SERVICE] Warning: Missing SQL Server password. Ensure SQL_SERVER_PASS or DELTA_MSSQL_PASSWORD is set in Render Environment Variables.');
+    return null;
   }
   if (!forceReconnect && connectPromise) return await connectPromise;
 
@@ -1623,6 +1623,7 @@ async function syncUser({ name, email, phone = "0900000000", passwordHash = "", 
  * và nạp vào SQLite để đảm bảo đồng bộ 100% hai chiều.
  */
 async function syncAllFromSqlServer(sqliteDb) {
+  let cacheTransactionOpen = false;
   try {
     const p = await getPool();
     if (!p) return;
@@ -1652,36 +1653,16 @@ async function syncAllFromSqlServer(sqliteDb) {
 
     console.log(`[SQL SERVER SYNC] Loaded ${tours.length} tours, ${scheds.length} schedules, ${itins.length} itineraries from SQL Server`);
 
-    // Sync users early (non-destructive: only insert missing accounts from SQL Server)
+    // Load users before opening the local cache transaction.
+    let sqlUsers = [];
     try {
-      const nowUserSync = new Date().toISOString();
       const usersRes = await p.request().query(`
         SELECT MaNguoiDung, HoTen, Email, SoDienThoai, MatKhau, VaiTro, TrangThai, NgayTao
         FROM dbo.NGUOIDUNG
         WHERE Email IS NOT NULL AND MatKhau LIKE 'scrypt$%'
         ORDER BY MaNguoiDung ASC
       `);
-      for (const u of usersRes.recordset) {
-        const email = String(u.Email || '').trim().toLowerCase();
-        const phone = String(u.SoDienThoai || '').trim();
-        if (!email || !phone) continue;
-        const role = /admin|quan\s*tri/i.test(String(u.VaiTro || '')) ? 'ADMIN' : 'CUSTOMER';
-        const created = u.NgayTao ? new Date(u.NgayTao).toISOString() : nowUserSync;
-        sqliteDb.prepare(`
-          INSERT OR IGNORE INTO users (id, full_name, email, phone, password_hash, role, active, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          'SS-USR-' + u.MaNguoiDung,
-          String(u.HoTen || 'Khách Hàng').trim(),
-          email,
-          phone,
-          String(u.MatKhau),
-          role,
-          u.TrangThai === false || u.TrangThai === 0 ? 0 : 1,
-          created,
-          nowUserSync
-        );
-      }
+      sqlUsers = usersRes.recordset;
     } catch (uErr) {
       console.warn('[SQL SERVER SYNC] User sync warning:', uErr.message);
     }
@@ -1745,6 +1726,7 @@ async function syncAllFromSqlServer(sqliteDb) {
 
     const now = new Date().toISOString();
     const regionMap = { 1: 'north', 2: 'central', 3: 'south', 4: 'north' };
+    const nowUserSync = new Date().toISOString();
 
     // Reverse mapping chuẩn 1-to-1 canonical cho 16 tour của Delta Travel
     const codeMap = {
@@ -1765,6 +1747,31 @@ async function syncAllFromSqlServer(sqliteDb) {
       18: 'DL-TN15',
       19: 'DL-CD16'
     };
+
+    sqliteDb.exec("BEGIN IMMEDIATE");
+    cacheTransactionOpen = true;
+
+    for (const u of sqlUsers) {
+      const email = String(u.Email || '').trim().toLowerCase();
+      const phone = String(u.SoDienThoai || '').trim();
+      if (!email || !phone) continue;
+      const role = /admin|quan\s*tri/i.test(String(u.VaiTro || '')) ? 'ADMIN' : 'CUSTOMER';
+      const created = u.NgayTao ? new Date(u.NgayTao).toISOString() : nowUserSync;
+      sqliteDb.prepare(`
+        INSERT OR IGNORE INTO users (id, full_name, email, phone, password_hash, role, active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        'SS-USR-' + u.MaNguoiDung,
+        String(u.HoTen || 'Khách Hàng').trim(),
+        email,
+        phone,
+        String(u.MatKhau),
+        role,
+        u.TrangThai === false || u.TrangThai === 0 ? 0 : 1,
+        created,
+        nowUserSync
+      );
+    }
 
     for (const t of tours) {
       // Bỏ qua các tour thử nghiệm tự sinh hoặc tên test để giữ đúng 17 tour chuẩn
@@ -1839,34 +1846,28 @@ async function syncAllFromSqlServer(sqliteDb) {
 
       // Phục hồi chi tiết khoản chi nội bộ (tour_cost_items) vào SQLite
       if (Array.isArray(auditData?.cost_items) && auditData.cost_items.length > 0) {
-        try {
-          sqliteDb.prepare("DELETE FROM tour_cost_items WHERE tour_id = ?").run(tourId);
-          const insertCost = sqliteDb.prepare(`
-            INSERT INTO tour_cost_items (id, tour_id, category, name, notes, amount_per_person)
-            VALUES (?, ?, ?, ?, ?, ?)
-          `);
-          for (const ci of auditData.cost_items) {
-            insertCost.run(crypto.randomUUID(), tourId, ci.category || 'other', ci.name || 'Khoản chi', ci.notes || '', Number(ci.amount_per_person) || 0);
-          }
-        } catch (_) { }
+        sqliteDb.prepare("DELETE FROM tour_cost_items WHERE tour_id = ?").run(tourId);
+        const insertCost = sqliteDb.prepare(`
+          INSERT INTO tour_cost_items (id, tour_id, category, name, notes, amount_per_person)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `);
+        for (const [index, ci] of auditData.cost_items.entries()) {
+          insertCost.run(`SS-COST-${tourId}-${index + 1}`, tourId, ci.category || 'other', ci.name || 'Khoản chi', ci.notes || '', Number(ci.amount_per_person) || 0);
+        }
       }
 
       // Phục hồi các buổi lịch trình vào bảng itinerary_items của SQLite
       if (normalizedItinList.length > 0) {
-        try {
-          sqliteDb.prepare("DELETE FROM itinerary_items WHERE tour_id = ?").run(tourId);
-          const insertItin = sqliteDb.prepare(`
-            INSERT INTO itinerary_items (id, tour_id, day_number, sequence, category, title, description, location, start_time)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `);
-          for (const d of normalizedItinList) {
-            const dNum = Number(d.day_number || d.day || 1);
-            insertItin.run(crypto.randomUUID(), tourId, dNum, 1, 'transport', `${d.title || `Ngày ${dNum}`} - Buổi sáng`, d.morning || 'Khởi hành theo lịch trình', '', null);
-            insertItin.run(crypto.randomUUID(), tourId, dNum, 2, 'activity', `${d.title || `Ngày ${dNum}`} - Buổi chiều`, d.afternoon || 'Tham quan và trải nghiệm', '', null);
-            insertItin.run(crypto.randomUUID(), tourId, dNum, 3, 'meal', `${d.title || `Ngày ${dNum}`} - Buổi tối`, d.evening || 'Nghỉ ngơi hoặc tự do', '', null);
-          }
-        } catch (itinErr) {
-          console.error(`[SQL SERVER SYNC] Failed to sync itinerary_items for tour ${tourId}:`, itinErr.message);
+        sqliteDb.prepare("DELETE FROM itinerary_items WHERE tour_id = ?").run(tourId);
+        const insertItin = sqliteDb.prepare(`
+          INSERT INTO itinerary_items (id, tour_id, day_number, sequence, category, title, description, location, start_time)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const d of normalizedItinList) {
+          const dNum = Number(d.day_number || d.day || 1);
+          insertItin.run(`SS-ITIN-${tourId}-${dNum}-1`, tourId, dNum, 1, 'transport', `${d.title || `Ngày ${dNum}`} - Buổi sáng`, d.morning || 'Khởi hành theo lịch trình', '', null);
+          insertItin.run(`SS-ITIN-${tourId}-${dNum}-2`, tourId, dNum, 2, 'activity', `${d.title || `Ngày ${dNum}`} - Buổi chiều`, d.afternoon || 'Tham quan và trải nghiệm', '', null);
+          insertItin.run(`SS-ITIN-${tourId}-${dNum}-3`, tourId, dNum, 3, 'meal', `${d.title || `Ngày ${dNum}`} - Buổi tối`, d.evening || 'Nghỉ ngơi hoặc tự do', '', null);
         }
       }
     }
@@ -1879,6 +1880,10 @@ async function syncAllFromSqlServer(sqliteDb) {
         if (auditData && auditData.tourId) tourCode = auditData.tourId;
       }
       if (!tourCode) tourCode = String(s.MaTour);
+      if (!sqliteDb.prepare("SELECT 1 FROM tours WHERE id = ?").get(tourCode)) {
+        console.warn(`[SQL SERVER SYNC] Skipping schedule ${s.MaChuyen}: tour ${tourCode} is not in the local catalog.`);
+        continue;
+      }
       const schedId = 'SCHED-' + s.MaChuyen;
       const depAt = s.NgayKhoiHanh ? new Date(s.NgayKhoiHanh).toISOString() : now;
       const total = Number(s.SoChoToiDa) || 25;
@@ -1897,9 +1902,18 @@ async function syncAllFromSqlServer(sqliteDb) {
       `).run(schedId, tourCode, depAt, total, reserved, active);
     }
 
+    sqliteDb.exec("COMMIT");
+    cacheTransactionOpen = false;
     console.log(`[SQL SERVER SYNC] Complete! Cached ${tours.length} tours and ${scheds.length} schedules in SQLite.`);
     return { success: true, count: tours.length };
   } catch (err) {
+    if (cacheTransactionOpen) {
+      try {
+        sqliteDb.exec("ROLLBACK");
+      } catch (rollbackErr) {
+        console.error("[SQL SERVER SYNC] Cache rollback failed:", rollbackErr.message);
+      }
+    }
     console.error('[SQL SERVER SYNC] Error:', err.message);
     return { success: false, error: err.message };
   }

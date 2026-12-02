@@ -6,11 +6,22 @@ const http = require("http");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const vm = require("node:vm");
 
 const testDbPath = path.join(os.tmpdir(), `delta-node-tests-${process.pid}.db`);
+if (process.env.DELTA_TEST_ALLOW_EXTERNAL_SQL !== "1") {
+  for (const key of ["SQL_SERVER_PASS", "SQL_SERVER_PASSWORD", "DELTA_MSSQL_PASSWORD", "MSSQL_PASSWORD"]) {
+    process.env[key] = "";
+  }
+  delete process.env.THAM_SQLSERVER_CATALOG_API_URL;
+}
+for (const key of ["DELTA_SMTP_USER", "DELTA_SMTP_PASS", "DELTA_SMTP_HOST", "SMTP_USER", "SMTP_PASS", "SMTP_HOST"]) {
+  process.env[key] = "";
+}
 process.env.DELTA_DB_PATH = testDbPath;
 process.env.PORT = "0";
 process.env.HOST = "127.0.0.1";
+const { sqlServerService } = require("../database/sqlserver");
 const { app, server, db, setSqlServerTestConnection, setMailTransportForTest } = require("../server");
 
 let BASE_URL;
@@ -55,9 +66,134 @@ async function runTests() {
   }
 
   try {
+    const storedTours = new Map();
+    const tourEvents = [];
+    const frontendContext = {
+      window: { dispatchEvent: event => tourEvents.push(event) },
+      localStorage: {
+        getItem: key => storedTours.get(key) ?? null,
+        setItem: (key, value) => storedTours.set(key, value),
+        removeItem: key => storedTours.delete(key)
+      },
+      CustomEvent: class {
+        constructor(type, options) {
+          this.type = type;
+          this.detail = options?.detail;
+        }
+      }
+    };
+    vm.runInNewContext(
+      fs.readFileSync(path.join(__dirname, "..", "..", "Frontend", "modules", "core", "data.js"), "utf8"),
+      frontendContext
+    );
+    frontendContext.saveToursData([{ id: "DL-TEST" }], { notify: false });
+    assert(
+      "Server tour refresh updates local cache without re-triggering refresh",
+      tourEvents.length === 0 && JSON.parse(storedTours.get("delta_tours_v3"))[0]?.id === "DL-TEST"
+    );
+    frontendContext.saveToursData([]);
+    assert("User tour changes still notify listeners", tourEvents.length === 1 && tourEvents[0].type === "delta_tours_updated");
+
     // 1. Health
     const h = await req("/api/v1/health/ready");
     assert("GET /api/v1/health/ready", h.status === 200 && h.json?.status === "ok");
+    assert("SQLite foreign keys are enabled", db.prepare("PRAGMA foreign_keys").get().foreign_keys === 1);
+    assert("SQLite uses WAL journaling", db.prepare("PRAGMA journal_mode").get().journal_mode.toLowerCase() === "wal");
+    let orphanScheduleRejected = false;
+    try {
+      db.prepare(`
+        INSERT INTO schedules (id, tour_id, departure_at, total_seats)
+        VALUES (?, ?, ?, ?)
+      `).run(`ORPHAN-${process.pid}`, "MISSING-TOUR", new Date().toISOString(), 1);
+    } catch (_) {
+      orphanScheduleRejected = true;
+    }
+    assert("SQLite rejects schedules without a parent tour", orphanScheduleRejected);
+    assert("SQLite seed data has no broken foreign keys", db.prepare("PRAGMA foreign_key_check").all().length === 0);
+
+    const syncIntegrityTourId = "DL-SYNCTEST";
+    db.prepare(`
+      INSERT INTO tours (
+        id, slug, title, region, duration, departure, transport, image, price, original_price
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(syncIntegrityTourId, "sync-integrity-test", "Before sync", "north", "2N1Đ", "Hà Nội", "Xe", "test.jpg", 100, 120);
+    db.prepare(`
+      INSERT INTO tour_cost_items (id, tour_id, category, name, amount_per_person)
+      VALUES (?, ?, ?, ?, ?)
+    `).run("SYNC-COST-ORIGINAL", syncIntegrityTourId, "other", "Original cost", 10);
+
+    let syncCostItems = [{ category: "other", name: "Invalid cost", amount_per_person: -1 }];
+    const syncAuditData = () => ({
+      maTour: 9999,
+      tourId: syncIntegrityTourId,
+      cost_items: syncCostItems,
+      itinerary: [{ day: 1, title: "Synced day", morning: "Morning", afternoon: "Afternoon", evening: "Evening" }]
+    });
+    const syncPool = {
+      request: () => ({
+        query: async query => {
+          if (query.includes("FROM dbo.TOUR t")) {
+            return {
+              recordset: [{
+                MaTour: 9999,
+                MaDanhMuc: 1,
+                TenTour: "After sync",
+                MoTaChiTiet: "",
+                LichTrinhTongQuan: "2N1Đ",
+                GiaKhuyenNghi: 100,
+                HinhAnhDaiDien: "test.jpg",
+                TrangThai: true
+              }]
+            };
+          }
+          if (query.includes("FROM dbo.CHUYENKHOIHANH")) {
+            return {
+              recordset: [
+                { MaChuyen: 501, MaTour: 9999, NgayKhoiHanh: "2030-01-01", SoChoToiDa: 10, SoChoDaDat: 2, TrangThaiChuyen: "Mở bán" },
+                { MaChuyen: 502, MaTour: 8888, NgayKhoiHanh: "2030-01-01", SoChoToiDa: 10, SoChoDaDat: 0, TrangThaiChuyen: "Mở bán" }
+              ]
+            };
+          }
+          if (query.includes("FROM dbo.AUDITLOG")) {
+            return { recordset: [{ DuLieuMoi: JSON.stringify(syncAuditData()) }] };
+          }
+          return { recordset: [] };
+        }
+      })
+    };
+    sqlServerService.setPool(syncPool);
+    try {
+      const failedSync = await sqlServerService.syncAllFromSqlServer(db);
+      assert(
+        "Failed SQL sync rolls back parent and child rows together",
+        failedSync.success === false &&
+          db.prepare("SELECT title FROM tours WHERE id = ?").get(syncIntegrityTourId).title === "Before sync" &&
+          db.prepare("SELECT id FROM tour_cost_items WHERE tour_id = ?").get(syncIntegrityTourId).id === "SYNC-COST-ORIGINAL"
+      );
+
+      syncCostItems = [{ category: "other", name: "Valid cost", amount_per_person: 10 }];
+      const successfulSync = await sqlServerService.syncAllFromSqlServer(db);
+      const stableChildren = {
+        costs: db.prepare("SELECT id FROM tour_cost_items WHERE tour_id = ?").all(syncIntegrityTourId).map(row => row.id),
+        itinerary: db.prepare("SELECT id FROM itinerary_items WHERE tour_id = ? ORDER BY id").all(syncIntegrityTourId).map(row => row.id)
+      };
+      const repeatedSync = await sqlServerService.syncAllFromSqlServer(db);
+      assert(
+        "Successful SQL sync preserves relationships and stable child identities",
+        successfulSync.success &&
+          repeatedSync.success &&
+          db.prepare("SELECT title FROM tours WHERE id = ?").get(syncIntegrityTourId).title === "After sync" &&
+          db.prepare("SELECT tour_id FROM schedules WHERE id = ?").get("SCHED-501").tour_id === syncIntegrityTourId &&
+          !db.prepare("SELECT id FROM schedules WHERE id = ?").get("SCHED-502") &&
+          stableChildren.costs.length === 1 &&
+          db.prepare("SELECT id FROM tour_cost_items WHERE tour_id = ?").get(syncIntegrityTourId).id === stableChildren.costs[0] &&
+          stableChildren.itinerary.length === 3 &&
+          db.prepare("SELECT COUNT(*) AS count FROM itinerary_items WHERE tour_id = ?").get(syncIntegrityTourId).count === 3 &&
+          db.prepare("PRAGMA foreign_key_check").all().length === 0
+      );
+    } finally {
+      sqlServerService.setPool(null);
+    }
 
     // 2. Static Frontend
     const idx = await req("/");

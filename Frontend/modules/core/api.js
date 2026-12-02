@@ -57,7 +57,12 @@ const DeltaAPI = (() => {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 15000);
+    const timeoutMs = options.timeout ?? 15000;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
 
     try {
       const response = await fetch(url, {
@@ -88,7 +93,10 @@ const DeltaAPI = (() => {
     } catch (err) {
       clearTimeout(timeoutId);
       // Khi mất kết nối hoặc server chưa bật
-      return { success: false, error: err.message, isOffline: true };
+      const error = timedOut
+        ? `Máy chủ không phản hồi trong ${Math.ceil(timeoutMs / 1000)} giây.`
+        : err.message;
+      return { success: false, error, isOffline: true };
     }
   }
 

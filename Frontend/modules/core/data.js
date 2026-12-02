@@ -1468,10 +1468,12 @@ function getToursData() {
 /**
  * Lưu danh sách Tours vào LocalStorage và đồng bộ mảng TOURS_DATA
  */
-function saveToursData(tours) {
+function saveToursData(tours, { notify = true } = {}) {
   localStorage.setItem(DELTA_STORAGE_KEYS.TOURS, JSON.stringify(tours));
   syncInMemoryTours(tours);
-  window.dispatchEvent(new CustomEvent("delta_tours_updated", { detail: tours }));
+  if (notify) {
+    window.dispatchEvent(new CustomEvent("delta_tours_updated", { detail: tours }));
+  }
 }
 
 /**

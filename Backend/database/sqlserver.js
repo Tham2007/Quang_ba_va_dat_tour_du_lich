@@ -66,27 +66,29 @@ async function ensureSqlServerVoucherSchema(pool) {
 
 async function initDirectSqlServer() {
   if (!SQL_SERVER_CONFIG.user || !SQL_SERVER_CONFIG.server || !SQL_SERVER_CONFIG.database) {
-    return;
+    return false;
   }
   if (!SQL_SERVER_CONFIG.password) {
     console.warn("[SQL SERVER] Warning: Missing password! Ensure SQL_SERVER_PASS or DELTA_MSSQL_PASSWORD is set in Render Environment Variables.");
-    return;
+    return false;
   }
   try {
     sqlServerPool = await sqlServerService.getPool();
     if (sqlServerPool) {
       await ensureSqlServerVoucherSchema(sqlServerPool);
       console.log(`[SQL SERVER] Đã kết nối TRỰC TIẾP thành công tới SQL Server (${SQL_SERVER_CONFIG.server}:${SQL_SERVER_CONFIG.port} / ${SQL_SERVER_CONFIG.database}) và kích hoạt hệ thống Voucher!`);
-      await sqlServerService.syncAllFromSqlServer(db);
+      const result = await sqlServerService.syncAllFromSqlServer(db);
+      return Boolean(result?.success);
     }
+    return false;
   } catch (err) {
     sqlServerVoucherReady = false;
     console.warn("[SQL SERVER] Optional connection unavailable:", err.name, err.message);
+    return false;
   }
 }
 
 async function getSqlServerPool(maxRetries = 2) {
-  if (!SQL_SERVER_CONFIG.password) return null;
   if (sqlServerPool && sqlServerPool.connected !== false && typeof sqlServerPool.request === "function") {
     try {
       await sqlServerPool.request().query("SELECT 1");
@@ -95,6 +97,7 @@ async function getSqlServerPool(maxRetries = 2) {
       sqlServerPool = null;
     }
   }
+  if (!SQL_SERVER_CONFIG.password) return null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (sqlServerService && typeof sqlServerService.getPool === "function") {
       try {

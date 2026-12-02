@@ -56,6 +56,11 @@ const AdminState = {
   auditActionFilter: "all"
 };
 
+let adminRefreshPromise = null;
+let adminRefreshQueued = false;
+let adminRefreshTimer = null;
+let adminRefreshTabs = new Set();
+
 // =============================================================================
 // II. KHỞI TẠO ỨNG DỤNG KHI DOM SẴN SÀNG
 // =============================================================================
@@ -423,6 +428,29 @@ function rebuildAdminPayments() {
 }
 
 async function refreshAdminData() {
+  if (adminRefreshPromise) {
+    adminRefreshQueued = true;
+    return adminRefreshPromise;
+  }
+
+  const currentRefresh = (async () => {
+    do {
+      adminRefreshQueued = false;
+      await loadAdminDataFromSources();
+    } while (adminRefreshQueued);
+  })();
+  adminRefreshPromise = currentRefresh;
+
+  try {
+    await currentRefresh;
+  } finally {
+    if (adminRefreshPromise === currentRefresh) {
+      adminRefreshPromise = null;
+    }
+  }
+}
+
+async function loadAdminDataFromSources() {
   AdminState.tours = (typeof getToursData === "function") ? getToursData() : [];
   AdminState.schedules = (typeof getSchedulesData === "function") ? getSchedulesData() : [];
   AdminState.vouchers = (typeof getVouchersData === "function") ? getVouchersData() : [];
@@ -522,7 +550,7 @@ async function refreshAdminData() {
             });
             if (serverTours.length > 0) {
               AdminState.tours = serverTours;
-              if (typeof saveToursData === "function") saveToursData(serverTours);
+              if (typeof saveToursData === "function") saveToursData(serverTours, { notify: false });
               if (typeof renderCurrentTab === "function") renderCurrentTab();
             }
           }
@@ -609,40 +637,29 @@ async function refreshAdminData() {
 }
 
 function initRealtimeStorageEvents() {
-  window.addEventListener("delta_bookings_updated", () => {
-    refreshAdminData();
-    if (AdminState.currentTab === "dashboard" || AdminState.currentTab === "bookings") {
-      renderCurrentTab();
-    }
-  });
+  const refreshForTabs = new Map([
+    ["delta_bookings_updated", new Set(["dashboard", "bookings"])],
+    ["delta_payments_updated", new Set(["dashboard", "payments"])],
+    ["delta_tours_updated", new Set(["dashboard", "tours"])],
+    ["delta_schedules_updated", new Set(["schedules"])],
+    ["delta_audit_updated", new Set(["audit"])]
+  ]);
 
-  window.addEventListener("delta_payments_updated", () => {
-    refreshAdminData();
-    if (AdminState.currentTab === "dashboard" || AdminState.currentTab === "payments") {
-      renderCurrentTab();
-    }
-  });
-
-  window.addEventListener("delta_tours_updated", () => {
-    refreshAdminData();
-    if (AdminState.currentTab === "dashboard" || AdminState.currentTab === "tours") {
-      renderCurrentTab();
-    }
-  });
-
-  window.addEventListener("delta_schedules_updated", () => {
-    refreshAdminData();
-    if (AdminState.currentTab === "schedules") {
-      renderCurrentTab();
-    }
-  });
-
-  window.addEventListener("delta_audit_updated", () => {
-    refreshAdminData();
-    if (AdminState.currentTab === "audit") {
-      renderCurrentTab();
-    }
-  });
+  for (const [eventName, renderTabs] of refreshForTabs) {
+    window.addEventListener(eventName, () => {
+      renderTabs.forEach(tab => adminRefreshTabs.add(tab));
+      clearTimeout(adminRefreshTimer);
+      adminRefreshTimer = setTimeout(async () => {
+        adminRefreshTimer = null;
+        const tabsToRender = adminRefreshTabs;
+        adminRefreshTabs = new Set();
+        await refreshAdminData();
+        if (tabsToRender.has(AdminState.currentTab)) {
+          renderCurrentTab();
+        }
+      }, 50);
+    });
+  }
 }
 
 // =============================================================================

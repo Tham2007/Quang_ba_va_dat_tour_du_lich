@@ -10,6 +10,12 @@ if (!fs.existsSync(path.dirname(DB_PATH))) {
 }
 
 const db = new DatabaseSync(DB_PATH);
+db.exec(`
+  PRAGMA busy_timeout = 5000;
+  PRAGMA foreign_keys = ON;
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+`);
 
 function initDatabase() {
   db.exec(`
@@ -172,6 +178,17 @@ function initDatabase() {
       details TEXT DEFAULT '{}',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
+  `);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_schedules_tour_departure ON schedules(tour_id, departure_at);
+    CREATE INDEX IF NOT EXISTS idx_bookings_user_created ON bookings(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_bookings_schedule_id ON bookings(schedule_id);
+    CREATE INDEX IF NOT EXISTS idx_bookings_idempotency ON bookings(user_id, idempotency_key);
+    CREATE INDEX IF NOT EXISTS idx_voucher_redemptions_booking ON voucher_redemptions(booking_id);
+    CREATE INDEX IF NOT EXISTS idx_voucher_redemptions_voucher_status ON voucher_redemptions(voucher_id, status);
+    CREATE INDEX IF NOT EXISTS idx_favorites_tour_id ON favorites(tour_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at DESC);
   `);
 
   // Đảm bảo có tài khoản Admin mặc định

@@ -178,12 +178,18 @@ const server = app.listen(PORT, HOST, () => {
 
   startAutoTunnel(port).catch(() => { });
 
-  initDirectSqlServer().catch(err => {
+  const directSqlServerSync = initDirectSqlServer().catch(err => {
     console.warn("[SQL SERVER] Background initialization failed:", err.name);
+    return false;
   });
 
   if (process.env.THAM_SQLSERVER_CATALOG_API_URL) {
-    syncSqlServerCatalogToLocalDb().catch(err => {
+    directSqlServerSync.then(directSyncSucceeded => {
+      if (directSyncSucceeded) return;
+      return syncSqlServerCatalogToLocalDb().catch(err => {
+        console.error("[SQLSERVER SYNC] Startup error:", err.message);
+      });
+    }).catch(err => {
       console.error("[SQLSERVER SYNC] Startup error:", err.message);
     });
   }
