@@ -1231,19 +1231,7 @@ function renderTabTours(container) {
   const expiredCount = tours.filter(t => t.isExpired).length;
   const soldOutCount = tours.filter(t => t.isSoldOut || (t.availableSeats !== undefined && t.availableSeats <= 0)).length;
 
-  const filteredTours = tours.filter(t => {
-    if (AdminState.tourStatusFilter === "EXPIRED" && !t.isExpired) return false;
-    if (AdminState.tourStatusFilter === "SOLD_OUT" && !(t.isSoldOut || (t.availableSeats !== undefined && t.availableSeats <= 0))) return false;
-    if (AdminState.tourStatusFilter !== "all" && AdminState.tourStatusFilter !== "EXPIRED" && AdminState.tourStatusFilter !== "SOLD_OUT" && t.status !== AdminState.tourStatusFilter) return false;
-    if (AdminState.tourSearch.trim()) {
-      const q = AdminState.tourSearch.toLowerCase();
-      const matchTitle = (t.title || "").toLowerCase().includes(q);
-      const matchDest = (t.destination || t.regionName || "").toLowerCase().includes(q);
-      const matchId = (t.id || "").toLowerCase().includes(q);
-      if (!matchTitle && !matchDest && !matchId) return false;
-    }
-    return true;
-  });
+  const filteredTours = getFilteredAdminTours();
 
   const total = tours.length;
   const activeCount = tours.filter(t => t.status === "ACTIVE" && !t.isExpired && !(t.isSoldOut || (t.availableSeats !== undefined && t.availableSeats <= 0))).length;
@@ -1341,64 +1329,7 @@ function renderTabTours(container) {
                 <th class="text-end">Hành Động</th>
               </tr>
             </thead>
-            <tbody>
-              ${filteredTours.length === 0 ? `
-                <tr>
-                  <td colspan="8" class="text-center py-5 text-muted">
-                    <i class="bi bi-inbox fs-2 d-block mb-2"></i>
-                    Không tìm thấy tour du lịch nào phù hợp với bộ lọc.
-                  </td>
-                </tr>
-              ` : filteredTours.map(t => `
-                <tr>
-                  <td>
-                    <img src="${t.image || 'assets/images/halong.png'}" alt="${t.title}" style="width: 54px; height: 38px; object-fit: cover; border-radius: 8px;">
-                  </td>
-                  <td>
-                    <div class="fw-bold text-dark text-truncate" style="max-width: 260px;" title="${t.title}">${t.title}</div>
-                    <div class="text-muted small font-monospace">${t.id} • ${t.slug || ''}</div>
-                  </td>
-                  <td>
-                    <span class="badge bg-light text-dark border">${t.regionName || t.destination || 'Việt Nam'}</span>
-                  </td>
-                  <td>${t.duration || `${t.daysCount || 3}N${(t.daysCount || 3) - 1}Đ`}</td>
-                  <td>
-                    <div class="fw-bold text-danger">${t.price.toLocaleString("vi-VN")} đ</div>
-                    ${t.originalPrice ? `<div class="text-muted text-decoration-line-through small" style="font-size: 10px;">${t.originalPrice.toLocaleString("vi-VN")} đ</div>` : ''}
-                  </td>
-                  <td>
-                    <span class="badge bg-light text-dark border">${t.availableSeats !== undefined ? t.availableSeats : 20} chỗ</span>
-                  </td>
-                  <td>
-                    ${t.isExpired ? `
-                      <span class="badge bg-danger text-white px-2 py-1"><i class="bi bi-clock-history me-1"></i> ĐÃ HẾT HẠN</span>
-                    ` : (t.isSoldOut || (t.availableSeats !== undefined && t.availableSeats <= 0)) ? `
-                      <span class="badge bg-warning text-dark px-2 py-1"><i class="bi bi-people-fill me-1"></i> HẾT CHỖ</span>
-                    ` : `
-                      <span class="admin-badge badge-status-${t.status || 'ACTIVE'}">
-                        ${t.status === 'ACTIVE' ? 'ĐANG BÁN' : t.status === 'DRAFT' ? 'BẢN NHÁP' : 'TẠM ẨN'}
-                      </span>
-                    `}
-                  </td>
-                  <td class="text-end">
-                    <div class="btn-group btn-group-sm">
-                      <button class="btn btn-outline-secondary" onclick="openTourModal('${t.id}', 'basic')" title="Chỉnh sửa tour">
-                        <i class="bi bi-pencil"></i>
-                      </button>
-                      <button class="btn btn-outline-primary" onclick="openTourModal('${t.id}', 'itinerary')" title="Chỉnh sửa lịch trình từng ngày">
-                        <i class="bi bi-calendar3-week"></i>
-                      </button>
-                      <button class="btn btn-outline-warning" onclick="handleToggleTourStatus('${t.id}')" title="Đổi trạng thái Bán/Ẩn">
-                        <i class="bi bi-power"></i>
-                      </button>
-                      <button class="btn btn-outline-danger" onclick="handleDeleteTour('${t.id}')" title="Xóa tour">
-                        <i class="bi bi-trash"></i>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              `).join("")}
-            </tbody>
+            <tbody id="adminToursTableBody">${renderAdminTourRows(filteredTours)}</tbody>
           </table>
         </div>
       </div>
@@ -1406,9 +1337,92 @@ function renderTabTours(container) {
   `;
 }
 
+function getFilteredAdminTours() {
+  const tours = AdminState.tours;
+  return tours.filter(t => {
+    if (AdminState.tourStatusFilter === "EXPIRED" && !t.isExpired) return false;
+    if (AdminState.tourStatusFilter === "SOLD_OUT" && !(t.isSoldOut || (t.availableSeats !== undefined && t.availableSeats <= 0))) return false;
+    if (AdminState.tourStatusFilter !== "all" && AdminState.tourStatusFilter !== "EXPIRED" && AdminState.tourStatusFilter !== "SOLD_OUT" && t.status !== AdminState.tourStatusFilter) return false;
+    if (AdminState.tourSearch.trim()) {
+      const q = AdminState.tourSearch.toLowerCase();
+      const matchTitle = (t.title || "").toLowerCase().includes(q);
+      const matchDest = (t.destination || t.regionName || "").toLowerCase().includes(q);
+      const matchId = (t.id || "").toLowerCase().includes(q);
+      if (!matchTitle && !matchDest && !matchId) return false;
+    }
+    return true;
+  });
+}
+
+function renderAdminTourRows(filteredTours) {
+  if (filteredTours.length === 0) {
+    return `
+      <tr>
+        <td colspan="8" class="text-center py-5 text-muted">
+          <i class="bi bi-inbox fs-2 d-block mb-2"></i>
+          Không tìm thấy tour du lịch nào phù hợp với bộ lọc.
+        </td>
+      </tr>
+    `;
+  }
+
+  return filteredTours.map(t => `
+    <tr>
+      <td>
+        <img src="${t.image || 'assets/images/halong.png'}" alt="${t.title}" loading="lazy" decoding="async" style="width: 54px; height: 38px; object-fit: cover; border-radius: 8px;">
+      </td>
+      <td>
+        <div class="fw-bold text-dark text-truncate" style="max-width: 260px;" title="${t.title}">${t.title}</div>
+        <div class="text-muted small font-monospace">${t.id} • ${t.slug || ''}</div>
+      </td>
+      <td>
+        <span class="badge bg-light text-dark border">${t.regionName || t.destination || 'Việt Nam'}</span>
+      </td>
+      <td>${t.duration || `${t.daysCount || 3}N${(t.daysCount || 3) - 1}Đ`}</td>
+      <td>
+        <div class="fw-bold text-danger">${t.price.toLocaleString("vi-VN")} đ</div>
+        ${t.originalPrice ? `<div class="text-muted text-decoration-line-through small" style="font-size: 10px;">${t.originalPrice.toLocaleString("vi-VN")} đ</div>` : ''}
+      </td>
+      <td>
+        <span class="badge bg-light text-dark border">${t.availableSeats !== undefined ? t.availableSeats : 20} chỗ</span>
+      </td>
+      <td>
+        ${t.isExpired ? `
+          <span class="badge bg-danger text-white px-2 py-1"><i class="bi bi-clock-history me-1"></i> ĐÃ HẾT HẠN</span>
+        ` : (t.isSoldOut || (t.availableSeats !== undefined && t.availableSeats <= 0)) ? `
+          <span class="badge bg-warning text-dark px-2 py-1"><i class="bi bi-people-fill me-1"></i> HẾT CHỖ</span>
+        ` : `
+          <span class="admin-badge badge-status-${t.status || 'ACTIVE'}">
+            ${t.status === 'ACTIVE' ? 'ĐANG BÁN' : t.status === 'DRAFT' ? 'BẢN NHÁP' : 'TẠM ẨN'}
+          </span>
+        `}
+      </td>
+      <td class="text-end">
+        <div class="btn-group btn-group-sm">
+          <button class="btn btn-outline-secondary" onclick="openTourModal('${t.id}', 'basic')" title="Chỉnh sửa tour">
+            <i class="bi bi-pencil"></i>
+          </button>
+          <button class="btn btn-outline-primary" onclick="openTourModal('${t.id}', 'itinerary')" title="Chỉnh sửa lịch trình từng ngày">
+            <i class="bi bi-calendar3-week"></i>
+          </button>
+          <button class="btn btn-outline-warning" onclick="handleToggleTourStatus('${t.id}')" title="Đổi trạng thái Bán/Ẩn">
+            <i class="bi bi-power"></i>
+          </button>
+          <button class="btn btn-outline-danger" onclick="handleDeleteTour('${t.id}')" title="Xóa tour">
+            <i class="bi bi-trash"></i>
+          </button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+}
+
 function handleTourSearch(val) {
   AdminState.tourSearch = val;
-  renderTabTours(document.getElementById("adminTabContentContainer"));
+  const tableBody = document.getElementById("adminToursTableBody");
+  if (tableBody) {
+    tableBody.innerHTML = renderAdminTourRows(getFilteredAdminTours());
+  }
 }
 
 function handleTourStatusFilter(val) {
