@@ -55,10 +55,12 @@ const SQL_SERVER_CONFIG = {
   }
 };
 
+const configuredAuthSecret = process.env.DELTA_SESSION_SECRET || process.env.SESSION_SECRET;
 const DELTA_AUTH_SECRET =
-  process.env.DELTA_SESSION_SECRET ||
-  process.env.SESSION_SECRET ||
+  configuredAuthSecret ||
   "delta_jwt_hmac_secret_key_2026_durable";
+const DELTA_AUTH_SECRET_IS_CONFIGURED =
+  typeof configuredAuthSecret === "string" && configuredAuthSecret.length >= 32;
 
 module.exports = {
   ROOT_DIR,
@@ -68,5 +70,6 @@ module.exports = {
   PORT,
   HOST,
   SQL_SERVER_CONFIG,
-  DELTA_AUTH_SECRET
+  DELTA_AUTH_SECRET,
+  DELTA_AUTH_SECRET_IS_CONFIGURED
 };

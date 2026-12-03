@@ -1,8 +1,8 @@
 const express = require("express");
 const repository = require("../../database/sqlserver_repository");
-const { hashPassword, verifyPassword, tokenHash } = require("../../utils/crypto");
+const { hashPassword, verifyPassword } = require("../../utils/crypto");
 const { userDict, audit } = require("../../utils/formatters");
-const { getSessionUser, requireAuth, createSession } = require("../../middleware/auth");
+const { getSessionUser, requireAuth, createSession, deleteSession } = require("../../middleware/auth");
 
 async function findOrSyncUserFromSqlServer(identifier) {
   return repository.findUserByIdentifier(identifier);
@@ -16,7 +16,7 @@ function createAuthRouter() {
     if (typeof full_name !== "string" || full_name.trim().length < 2) {
       return res.status(422).json({ detail: "Họ tên phải có ít nhất 2 ký tự." });
     }
-    if (typeof email !== "string" || !email.includes("@")) {
+    if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       return res.status(422).json({ detail: "Email không hợp lệ." });
     }
     if (typeof phone !== "string" || !/^0[35789]\d{8}$/.test(phone)) {
@@ -155,7 +155,7 @@ function createAuthRouter() {
 
   router.post("/api/v1/auth/logout", async (req, res) => {
     const sessionToken = req.cookies?.delta_session;
-    if (sessionToken) await repository.deleteSession(tokenHash(sessionToken));
+    if (sessionToken) await deleteSession(sessionToken);
     res.clearCookie("delta_session", { path: "/" });
     res.clearCookie("delta_csrf", { path: "/" });
     res.json({ status: "ok" });

@@ -5,12 +5,14 @@ const path = require("node:path");
 for (const key of ["SQL_SERVER_PASS", "SQL_SERVER_PASSWORD", "DELTA_MSSQL_PASSWORD", "MSSQL_PASSWORD"]) {
   process.env[key] = "";
 }
+process.env.DELTA_SESSION_SECRET = "test-session-secret-with-at-least-32-chars";
 
 const root = path.resolve(__dirname, "..");
 const repository = require("../database/sqlserver_repository");
 const sqlServerService = require("../database/sqlserver_sync_service");
 const { validateSqlServerSchema } = require("../database/sqlserver");
 const { createAuthRouter } = require("../modules/auth/auth.routes");
+const authMiddleware = require("../middleware/auth");
 const voucherService = require("../modules/voucher/voucher.service");
 const { SQL_SERVER_CONFIG } = require("../config/env");
 
@@ -179,8 +181,77 @@ async function runTests() {
     assert.equal(response.status, 422);
     assert.match(response.body.detail, /12 đến 128/);
   }
+  let invalidEmailResponse;
+  await registerHandler({
+    body: {
+      full_name: "Test User",
+      email: "not-an-email",
+      phone: "0989895987",
+      password: "valid-password-123"
+    }
+  }, {
+    status(code) {
+      invalidEmailResponse = { status: code };
+      return this;
+    },
+    json(body) {
+      invalidEmailResponse.body = body;
+      return this;
+    }
+  });
+  assert.equal(invalidEmailResponse.status, 422);
   passed++;
-  console.log("[PASS] Registration enforces the 12-to-128-character password range");
+  console.log("[PASS] Registration validates email syntax and enforces the password range");
+
+  let sessionTableInsertAttempts = 0;
+  sqlServerService.setPool({
+    connected: true,
+    request: () => ({
+      input() {
+        return this;
+      },
+      query: async query => {
+        if (/INSERT INTO dbo\.API_PHIENDANGNHAP/i.test(query)) {
+          sessionTableInsertAttempts++;
+          const error = new Error("Invalid object name 'dbo.API_PHIENDANGNHAP'.");
+          error.number = 208;
+          throw error;
+        }
+        if (/FROM dbo\.NGUOIDUNG AS u WHERE u\.MaNguoiDung = @id/i.test(query)) {
+          return {
+            recordset: [{
+              MaNguoiDung: 42, HoTen: "Test User", Email: "test@example.com",
+              SoDienThoai: "0989895987", MatKhau: "stored-hash", VaiTro: "CUSTOMER",
+              TrangThai: 1, NgayTao: new Date()
+            }]
+          };
+        }
+        throw new Error(`Unexpected SQL in session fallback test: ${query}`);
+      }
+    })
+  });
+  try {
+    const cookies = {};
+    const session = await authMiddleware.createSession({
+      cookie(name, value) {
+        cookies[name] = value;
+      }
+    }, { id: "42", role: "CUSTOMER", email: "test@example.com" });
+    const restoredUser = await authMiddleware.getSessionUser({
+      cookies: { delta_session: cookies.delta_session },
+      headers: {}
+    });
+    assert.equal(sessionTableInsertAttempts, 1);
+    assert.ok(cookies.delta_csrf);
+    assert.equal(restoredUser.id, "42");
+    assert.match(restoredUser.csrf_hash, /^[a-f0-9]{64}$/);
+    await authMiddleware.deleteSession(cookies.delta_session);
+    assert.equal(sessionTableInsertAttempts, 1);
+  } finally {
+    sqlServerService.setPool(null);
+  }
+  passed++;
+  console.log("[PASS] Signed SQL-backed sessions work when the session table is absent");
 
   check("SQL Server pool has bounded Render-friendly limits", () => {
     assert.equal(SQL_SERVER_CONFIG.pool.max, 5);
