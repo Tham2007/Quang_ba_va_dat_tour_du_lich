@@ -30,10 +30,6 @@ if (fs.existsSync(envPath)) {
 
 const PORT = process.env.PORT || 8000;
 const HOST = process.env.HOST || "0.0.0.0";
-const DB_PATH = process.env.DELTA_DB_PATH
-  ? path.resolve(process.env.DELTA_DB_PATH)
-  : path.resolve(BACKEND_DIR, "database", "delta_dev.db");
-
 const mssqlPassword =
   process.env.SQL_SERVER_PASS ||
   process.env.SQL_SERVER_PASSWORD ||
@@ -46,10 +42,16 @@ const SQL_SERVER_CONFIG = {
   server: process.env.DELTA_MSSQL_SERVER || process.env.SQL_SERVER_HOST || process.env.MSSQL_SERVER || "sql8020.site4now.net",
   port: Number.parseInt(process.env.DELTA_MSSQL_PORT || process.env.SQL_SERVER_PORT || process.env.MSSQL_PORT || "1433", 10),
   database: process.env.DELTA_MSSQL_DATABASE || process.env.SQL_SERVER_DB || process.env.MSSQL_DATABASE || "db_ad0b71_dattour",
+  connectionTimeout: 20000,
+  requestTimeout: 30000,
+  pool: {
+    max: 5,
+    min: 0,
+    idleTimeoutMillis: 30000
+  },
   options: {
     encrypt: true,
-    trustServerCertificate: true,
-    connectTimeout: 20000
+    trustServerCertificate: true
   }
 };
 
@@ -63,7 +65,6 @@ module.exports = {
   BACKEND_DIR,
   FRONTEND_DIR,
   THREE_D_DIR,
-  DB_PATH,
   PORT,
   HOST,
   SQL_SERVER_CONFIG,

@@ -1,0 +1,34 @@
+{
+  "DL-CB09": [
+    {
+      "day": 1,
+      "title": "Hà Nội - Thái Nguyên - Cao Bằng",
+      "morning": "Khởi hành từ Hà Nội qua đèo Gió, đèo Khau Khang ngắm cảnh Đông Bắc.",
+      "afternoon": "Tham quan và trải nghiệm",
+      "evening": "Nghỉ ngơi hoặc tự do",
+      "morningCategory": "transport",
+      "afternoonCategory": "activity",
+      "eveningCategory": "meal"
+    },
+    {
+      "day": 2,
+      "title": "Động Ngườm Ngao - Thác Bản Giốc",
+      "morning": "Chiêm ngưỡng thác nước tự nhiên lớn nhất Đông Nam Á Bản Giốc và thám hiểm động Ngườm Ngao kỳ vĩ.",
+      "afternoon": "Tham quan và trải nghiệm",
+      "evening": "Nghỉ ngơi hoặc tự do",
+      "morningCategory": "transport",
+      "afternoonCategory": "activity",
+      "eveningCategory": "meal"
+    },
+    {
+      "day": 3,
+      "title": "Suối Lê Nin - Núi Các Mác - Hà Nội",
+      "morning": "Thăm di tích lịch sử Pác Bó, suối Lê Nin trong vắt, sau đó lên xe trở về Hà Nội.",
+      "afternoon": "Tham quan và trải nghiệm",
+      "evening": "Nghỉ ngơi hoặc tự do",
+      "morningCategory": "transport",
+      "afternoonCategory": "activity",
+      "eveningCategory": "meal"
+    }
+  ]
+}

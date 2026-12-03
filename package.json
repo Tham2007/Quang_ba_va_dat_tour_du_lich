@@ -1,7 +1,7 @@
 {
   "name": "delta-travel-commercial",
   "version": "2.0.0",
-  "description": "Delta Travel 2.0 - He Thong Quang Ba Va Dat Tour Du Lich (Node.js Express + SQLite)",
+  "description": "Delta Travel 2.0 - He Thong Quang Ba Va Dat Tour Du Lich (Node.js Express + Microsoft SQL Server)",
   "main": "Backend/server.js",
   "engines": {
     "node": ">=22.0.0"

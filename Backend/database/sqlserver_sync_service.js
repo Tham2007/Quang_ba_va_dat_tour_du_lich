@@ -4,52 +4,25 @@
  * Directly interacts with Microsoft SQL Server on SmarterASP.NET
  */
 const mssql = require('mssql');
-const path = require('path');
-const fs = require('fs');
-
-// Tự động tải biến môi trường từ .env nếu chưa được thiết lập
-const envPath = path.resolve(__dirname, '.env');
-if (fs.existsSync(envPath)) {
-  try {
-    const envLines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
-    for (const line of envLines) {
-      const match = line.match(/^\s*([\w.-]+)\s*=\s*(.*)?\s*$/);
-      if (match) {
-        const k = match[1];
-        let v = (match[2] || '').trim();
-        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-        if (!process.env[k]) process.env[k] = v;
-      }
-    }
-  } catch (e) { }
-}
-
-const SQL_SERVER_CONFIG = {
-  user: process.env.DELTA_MSSQL_USER || process.env.SQL_SERVER_USER || process.env.MSSQL_USER || "db_ad0b71_dattour_admin",
-  password: process.env.DELTA_MSSQL_PASSWORD || process.env.SQL_SERVER_PASS || process.env.SQL_SERVER_PASSWORD || process.env.MSSQL_PASSWORD,
-  server: process.env.DELTA_MSSQL_SERVER || process.env.SQL_SERVER_HOST || process.env.MSSQL_SERVER || "sql8020.site4now.net",
-  port: Number.parseInt(process.env.DELTA_MSSQL_PORT || process.env.SQL_SERVER_PORT || process.env.MSSQL_PORT || '1433', 10),
-  database: process.env.DELTA_MSSQL_DATABASE || process.env.SQL_SERVER_DB || process.env.MSSQL_DATABASE || "db_ad0b71_dattour",
-  pool: {
-    max: 10,
-    min: 0,
-    idleTimeoutMillis: 30000,
-    acquireTimeoutMillis: 20000
-  },
-  options: {
-    encrypt: true,
-    trustServerCertificate: true,
-    connectTimeout: 20000
-  }
-};
+const { SQL_SERVER_CONFIG } = require("../config/env");
 
 let pool = null;
 let connectPromise = null;
+const RESOLUTION_CACHE_LIMIT = 512;
 const dynamicTourMap = new Map();
 const dynamicSchedMap = new Map();
 
+function cacheResolution(cache, key, value) {
+  if (cache.has(key)) cache.delete(key);
+  if (cache.size >= RESOLUTION_CACHE_LIMIT) {
+    cache.delete(cache.keys().next().value);
+  }
+  cache.set(key, value);
+}
+
 function setPool(p) {
   pool = p;
+  lastPingTime = p ? Date.now() : 0;
 }
 
 /**
@@ -102,27 +75,78 @@ function normalizeItineraryDays(rawItinerary) {
   return Array.from(daysMap.values()).sort((a, b) => a.day - b.day);
 }
 
+function itineraryRowValues(day) {
+  const title = (day.title || `Khám phá ngày ${day.day}`).slice(0, 200);
+  const parts = [];
+  if (day.morning) parts.push(`BUỔI SÁNG\n${day.morning}`);
+  if (day.afternoon) parts.push(`BUỔI CHIỀU\n${day.afternoon}`);
+  if (day.evening) parts.push(`BUỔI TỐI\n${day.evening}`);
+  if (day.description && parts.length === 0) parts.push(day.description);
+  return {
+    title,
+    description: parts.length > 0 ? parts.join("\n\n") : "Tham quan theo chương trình",
+    meals: (day.meals || "Sáng, Trưa, Tối").slice(0, 100)
+  };
+}
+
+async function insertItineraryRows(tx, maTour, days) {
+  const batchSize = 300;
+  for (let offset = 0; offset < days.length; offset += batchSize) {
+    const batch = days.slice(offset, offset + batchSize);
+    const req = new mssql.Request(tx);
+    req.input("maTour", mssql.Int, maTour);
+    const values = batch.map((day, index) => {
+      const suffix = String(index);
+      const row = itineraryRowValues(day);
+      req.input(`day${suffix}`, mssql.Int, day.day);
+      req.input(`title${suffix}`, mssql.NVarChar(200), row.title);
+      req.input(`description${suffix}`, mssql.NVarChar(mssql.MAX), row.description);
+      req.input(`meals${suffix}`, mssql.NVarChar(100), row.meals);
+      return `(@maTour, @day${suffix}, @title${suffix}, @description${suffix}, @meals${suffix})`;
+    });
+    await req.query(`
+      INSERT INTO dbo.LICH_TRINH_DETAIL (MaTour, NgayThu, TieuDeNgay, NoiDungChiTiet, BuaAn)
+      VALUES ${values.join(",")}
+    `);
+  }
+}
+
+async function replaceTourImages(tx, maTour, images) {
+  const cleanImages = images.slice(0, 12).filter(image =>
+    typeof image === "string" && image.length > 0 && image.length <= 500 && !image.startsWith("data:image/")
+  );
+  const deleteRequest = new mssql.Request(tx);
+  deleteRequest.input("tourId", mssql.Int, maTour);
+  await deleteRequest.query("DELETE FROM dbo.HINHANH_TOUR WHERE MaTour = @tourId");
+  if (!cleanImages.length) return;
+
+  const request = new mssql.Request(tx);
+  request.input("tourId", mssql.Int, maTour);
+  const values = cleanImages.map((image, index) => {
+    const suffix = String(index);
+    request.input(`url${suffix}`, mssql.NVarChar(500), image);
+    request.input(`sort${suffix}`, mssql.Int, index);
+    return `(@tourId, @url${suffix}, N'Hình ảnh tour Delta Travel', @sort${suffix}, CASE WHEN @sort${suffix} = 0 THEN 1 ELSE 0 END)`;
+  });
+  await request.query(`
+    INSERT INTO dbo.HINHANH_TOUR (MaTour, DuongDanAnh, GhiChu, ThuTu, LaAnhDaiDien)
+    VALUES ${values.join(",")}
+  `);
+}
+
 let lastConnectionError = null;
 let lastPingTime = 0;
 
-// Giữ kết nối Microsoft SQL Server luôn hoạt động, tránh timeout ngắt kết nối sau 60s của hosting
-setInterval(async () => {
-  if (pool && pool.connected !== false && typeof pool.request === 'function') {
-    try {
-      await pool.request().query('SELECT 1');
-      lastPingTime = Date.now();
-    } catch (_) {
-      pool = null;
-    }
-  }
-}, 25000).unref();
-
-function isConfigured() {
-  return Boolean(SQL_SERVER_CONFIG.user && SQL_SERVER_CONFIG.password && SQL_SERVER_CONFIG.server && SQL_SERVER_CONFIG.database);
-}
-
 function getLastError() {
   return lastConnectionError;
+}
+
+async function closePool() {
+  if (connectPromise) await connectPromise;
+  const currentPool = pool;
+  pool = null;
+  lastPingTime = 0;
+  if (currentPool) await currentPool.close();
 }
 
 async function getPool(forceReconnect = false) {
@@ -130,38 +154,61 @@ async function getPool(forceReconnect = false) {
     lastConnectionError = "Thiếu cấu hình máy chủ SQL Server (server/user/database)";
     return null;
   }
-  if (!SQL_SERVER_CONFIG.password) {
-    lastConnectionError = "Chưa cấu hình mật khẩu SQL Server (SQL_SERVER_PASS hoặc DELTA_MSSQL_PASSWORD)";
-    console.warn('[SQL SERVER SERVICE] Warning: Missing SQL Server password. Ensure SQL_SERVER_PASS or DELTA_MSSQL_PASSWORD is set in Render Environment Variables.');
-    return null;
-  }
-  if (!forceReconnect && pool && (pool.connected !== false && typeof pool.request === 'function')) {
-    // Nếu kết nối đã nhàn rỗi hơn 15 giây, kiểm tra ping trước khi trả về
-    if (Date.now() - lastPingTime > 15000) {
+  if (connectPromise) return connectPromise;
+
+  if (pool && (pool.connected !== false && typeof pool.request === 'function')) {
+    if (forceReconnect || Date.now() - lastPingTime > 15000) {
+      const currentPool = pool;
       try {
-        await pool.request().query('SELECT 1');
+        await currentPool.request().query('SELECT 1');
         lastPingTime = Date.now();
-        return pool;
-      } catch (_) {
-        pool = null;
+        lastConnectionError = null;
+        return currentPool;
+      } catch (error) {
+        lastConnectionError = error.message;
+        if (pool === currentPool) pool = null;
+        try {
+          await currentPool.close();
+        } catch (closeError) {
+          console.warn('[SQL SERVER SERVICE] Failed to close stale pool:', closeError.message);
+        }
       }
     } else {
       return pool;
     }
   }
-  if (!forceReconnect && connectPromise) return await connectPromise;
+
+  if (pool && (pool.connected === false || typeof pool.request !== 'function')) {
+    const stalePool = pool;
+    pool = null;
+    try {
+      await stalePool.close();
+    } catch (closeError) {
+      console.warn('[SQL SERVER SERVICE] Failed to close disconnected pool:', closeError.message);
+    }
+  }
+
+  if (connectPromise) return connectPromise;
+  if (!SQL_SERVER_CONFIG.password) {
+    lastConnectionError = "Chưa cấu hình mật khẩu SQL Server (SQL_SERVER_PASS hoặc DELTA_MSSQL_PASSWORD)";
+    console.warn('[SQL SERVER SERVICE] Warning: Missing SQL Server password. Ensure SQL_SERVER_PASS or DELTA_MSSQL_PASSWORD is set in Render Environment Variables.');
+    return null;
+  }
 
   connectPromise = (async () => {
     try {
-      if (pool) {
-        try { await pool.close(); } catch (_) { }
-        pool = null;
-      }
       const newPool = new mssql.ConnectionPool(SQL_SERVER_CONFIG);
       await newPool.connect();
       newPool.on('error', err => {
         console.warn('[SQL SERVER SERVICE] Connection pool background error:', err.message);
-        if (pool === newPool) pool = null;
+        if (pool === newPool) {
+          pool = null;
+          lastPingTime = 0;
+          lastConnectionError = err.message;
+          newPool.close().catch(closeError => {
+            console.warn('[SQL SERVER SERVICE] Failed to close errored pool:', closeError.message);
+          });
+        }
       });
       pool = newPool;
       lastPingTime = Date.now();
@@ -195,9 +242,19 @@ async function resolveMaTour(poolRef, tourId) {
       .input('mt', mssql.Int, num)
       .query('SELECT MaTour FROM dbo.TOUR WHERE MaTour = @mt');
     if (check.recordset.length > 0) {
-      dynamicTourMap.set(strId, num);
+      cacheResolution(dynamicTourMap, strId, num);
       return num;
     }
+  }
+
+  const codeLookup = await poolRef.request()
+    .input('code', mssql.VarChar(40), strId)
+    .input('slug', mssql.VarChar(180), String(tourId).trim())
+    .query('SELECT TOP (1) MaTour FROM dbo.TOUR WHERE UPPER(TourCode) = @code OR Slug = @slug ORDER BY MaTour');
+  if (codeLookup.recordset.length > 0) {
+    const maTour = codeLookup.recordset[0].MaTour;
+    cacheResolution(dynamicTourMap, strId, maTour);
+    return maTour;
   }
 
   // Look up by matching title or known prefix
@@ -226,7 +283,7 @@ async function resolveMaTour(poolRef, tourId) {
       .input('mt', mssql.Int, mapping[strId])
       .query('SELECT MaTour FROM dbo.TOUR WHERE MaTour = @mt');
     if (check.recordset.length > 0) {
-      dynamicTourMap.set(strId, mapping[strId]);
+      cacheResolution(dynamicTourMap, strId, mapping[strId]);
       return mapping[strId];
     }
   }
@@ -246,7 +303,7 @@ async function resolveMaTour(poolRef, tourId) {
       const parsed = JSON.parse(auditCheck.recordset[0].DuLieuMoi);
       if (parsed && (parsed.maTour || parsed.newMaTour)) {
         const found = Number(parsed.maTour || parsed.newMaTour);
-        dynamicTourMap.set(strId, found);
+        cacheResolution(dynamicTourMap, strId, found);
         return found;
       }
     }
@@ -260,7 +317,7 @@ async function resolveMaTour(poolRef, tourId) {
       .input('s', mssql.NVarChar, searchStr)
       .query('SELECT TOP 1 MaTour FROM dbo.TOUR WHERE TenTour LIKE @s ORDER BY MaTour ASC');
     if (q.recordset.length > 0) {
-      dynamicTourMap.set(strId, q.recordset[0].MaTour);
+      cacheResolution(dynamicTourMap, strId, q.recordset[0].MaTour);
       return q.recordset[0].MaTour;
     }
   }
@@ -283,7 +340,7 @@ async function resolveMaChuyen(poolRef, scheduleId, tourId = null) {
       .input('mc', mssql.Int, num)
       .query('SELECT MaChuyen FROM dbo.CHUYENKHOIHANH WHERE MaChuyen = @mc');
     if (check.recordset.length > 0) {
-      dynamicSchedMap.set(strId, num);
+      cacheResolution(dynamicSchedMap, strId, num);
       return num;
     }
   }
@@ -302,7 +359,7 @@ async function resolveMaChuyen(poolRef, scheduleId, tourId = null) {
       const d = JSON.parse(aCheck.recordset[0].DuLieuMoi);
       if (d && d.maChuyen) {
         const mcNum = Number(d.maChuyen);
-        dynamicSchedMap.set(strId, mcNum);
+        cacheResolution(dynamicSchedMap, strId, mcNum);
         return mcNum;
       }
     }
@@ -323,7 +380,7 @@ async function resolveMaChuyen(poolRef, scheduleId, tourId = null) {
         `);
       if (sCheck.recordset.length > 0) {
         const found = sCheck.recordset[0].MaChuyen;
-        dynamicSchedMap.set(strId, found);
+        cacheResolution(dynamicSchedMap, strId, found);
         return found;
       }
     }
@@ -358,7 +415,10 @@ async function updateTour(tourId, patchData, userId = null) {
     // 1. Lấy dữ liệu cũ để ghi Audit
     const oldRes = await new mssql.Request(tx)
       .input('mt', mssql.Int, maTour)
-      .query('SELECT * FROM dbo.TOUR WHERE MaTour = @mt');
+      .query(`
+        SELECT MaTour, TenTour, GiaKhuyenNghi, Duration, Departure, Transport, LichTrinhTongQuan
+        FROM dbo.TOUR WHERE MaTour = @mt
+      `);
     const oldData = oldRes.recordset[0] || {};
 
     // 2. Chuẩn bị trường cập nhật
@@ -378,17 +438,56 @@ async function updateTour(tourId, patchData, userId = null) {
       req.input('gia', mssql.Decimal(18, 2), Number(patchData.price));
       updates.push('GiaKhuyenNghi = @gia');
     }
+    if (patchData.original_price !== undefined || patchData.originalPrice !== undefined) {
+      req.input('originalPrice', mssql.Decimal(18, 2), Number(patchData.original_price ?? patchData.originalPrice));
+      updates.push('OriginalPrice = @originalPrice');
+    }
     if (patchData.active !== undefined) {
       req.input('tt', mssql.Bit, patchData.active ? 1 : 0);
       updates.push('TrangThai = @tt');
     }
-    if (patchData.image !== undefined || (Array.isArray(patchData.images) && patchData.images.length > 0)) {
-      const imgVal = patchData.image || patchData.images[0];
-      req.input('anh', mssql.VarChar(255), String(imgVal).slice(0, 255));
+    const simpleFields = [
+      ['slug', 'Slug', mssql.VarChar(180), 180],
+      ['region', 'Region', mssql.NVarChar(30), 30],
+      ['badge', 'Badge', mssql.NVarChar(80), 80]
+    ];
+    for (const [key, column, type, maxLength] of simpleFields) {
+      if (patchData[key] !== undefined) {
+        req.input(key, type, String(patchData[key] || '').slice(0, maxLength));
+        updates.push(`${column} = @${key}`);
+      }
+    }
+    if (patchData.flash_sale !== undefined || patchData.isFlashSale !== undefined) {
+      req.input('flashSale', mssql.Bit, patchData.flash_sale || patchData.isFlashSale ? 1 : 0);
+      updates.push('FlashSale = @flashSale');
+    }
+    for (const [key, column] of [['inclusions', 'InclusionsJson'], ['exclusions', 'ExclusionsJson'], ['terms', 'TermsJson']]) {
+      if (patchData[key] !== undefined) {
+        req.input(key, mssql.NVarChar(mssql.MAX), JSON.stringify(Array.isArray(patchData[key]) ? patchData[key] : []));
+        updates.push(`${column} = @${key}`);
+      }
+    }
+    const imageList = Array.isArray(patchData.images) && patchData.images.length > 0
+      ? patchData.images
+      : (patchData.image ? [patchData.image] : []);
+    if (imageList.length > 0) {
+      req.input('anh', mssql.NVarChar(500), String(imageList[0]).slice(0, 500));
       updates.push('HinhAnhDaiDien = @anh');
     }
+    if (patchData.duration !== undefined) {
+      req.input('duration', mssql.NVarChar(30), String(patchData.duration).slice(0, 30));
+      updates.push('Duration = @duration');
+    }
+    if (patchData.departure !== undefined) {
+      req.input('departure', mssql.NVarChar(255), String(patchData.departure).slice(0, 255));
+      updates.push('Departure = @departure');
+    }
+    if (patchData.transport !== undefined) {
+      req.input('transport', mssql.NVarChar(255), String(patchData.transport).slice(0, 255));
+      updates.push('Transport = @transport');
+    }
     if (patchData.duration || patchData.departure || patchData.transport) {
-      const summary = `${patchData.duration || oldData.LichTrinhTongQuan?.split('|')[0]?.trim() || '3N2Đ'} | ${patchData.departure || 'Hà Nội'} | ${patchData.transport || 'Xe VIP'}`;
+      const summary = `${patchData.duration || oldData.Duration || oldData.LichTrinhTongQuan?.split('|')[0]?.trim() || '3N2Đ'} | ${patchData.departure || oldData.Departure || 'Hà Nội'} | ${patchData.transport || oldData.Transport || 'Xe VIP'}`;
       req.input('lichTrinh', mssql.NVarChar(500), summary.slice(0, 500));
       updates.push('LichTrinhTongQuan = @lichTrinh');
     }
@@ -407,27 +506,7 @@ async function updateTour(tourId, patchData, userId = null) {
         const delReq = new mssql.Request(tx);
         delReq.input('mt', mssql.Int, maTour);
         await delReq.query('DELETE FROM dbo.LICH_TRINH_DETAIL WHERE MaTour = @mt');
-
-        for (const d of normalizedItin) {
-          const title = (d.title || `Khám phá ngày ${d.day}`).slice(0, 200);
-          const parts = [];
-          if (d.morning) parts.push(`BUỔI SÁNG\n${d.morning}`);
-          if (d.afternoon) parts.push(`BUỔI CHIỀU\n${d.afternoon}`);
-          if (d.evening) parts.push(`BUỔI TỐI\n${d.evening}`);
-          if (d.description && parts.length === 0) parts.push(d.description);
-          const fullDesc = parts.length > 0 ? parts.join('\n\n') : 'Tham quan theo chương trình';
-
-          const insReq = new mssql.Request(tx);
-          insReq.input('mt', mssql.Int, maTour);
-          insReq.input('ngay', mssql.Int, d.day);
-          insReq.input('tieude', mssql.NVarChar(200), title);
-          insReq.input('noidung', mssql.NVarChar(mssql.MAX), fullDesc);
-          insReq.input('buaan', mssql.NVarChar(100), (d.meals || 'Sáng, Trưa, Tối').slice(0, 100));
-          await insReq.query(`
-            INSERT INTO dbo.LICH_TRINH_DETAIL (MaTour, NgayThu, TieuDeNgay, NoiDungChiTiet, BuaAn)
-            VALUES (@mt, @ngay, @tieude, @noidung, @buaan)
-          `);
-        }
+        await insertItineraryRows(tx, maTour, normalizedItin);
       }
     }
 
@@ -461,6 +540,8 @@ async function updateTour(tourId, patchData, userId = null) {
       }
     }
 
+    if (imageList.length > 0) await replaceTourImages(tx, maTour, imageList);
+
     // 4. Ghi Audit Log vào dbo.AUDITLOG
     const aReq = new mssql.Request(tx);
     aReq.input('uid', mssql.Int, userId ? Number(userId) || null : null);
@@ -477,15 +558,17 @@ async function updateTour(tourId, patchData, userId = null) {
       VALUES (@uid, @hd, @cu, @moi, GETDATE())
     `);
 
+    const res = await new mssql.Request(tx)
+      .input('mt', mssql.Int, maTour)
+      .query(`
+        SELECT MaTour, MaDanhMuc, TourCode, Slug, TenTour, Region, Duration, Departure, Transport,
+               LichTrinhTongQuan, MoTaChiTiet, ItineraryJson, GiaKhuyenNghi, OriginalPrice,
+               HinhAnhDaiDien, FlashSale, Badge, InclusionsJson, ExclusionsJson, TermsJson,
+               TrangThai, UpdatedAt
+        FROM dbo.TOUR WHERE MaTour = @mt
+      `);
     await tx.commit();
     console.log(`[SQL SERVER] COMMITTED UPDATE dbo.TOUR (MaTour: ${maTour})`);
-
-    if (patchData.images || patchData.image) {
-      syncTourImages(maTour, patchData.images || [patchData.image]).catch(() => { });
-    }
-
-    // Lấy bản ghi hoàn chỉnh sau cập nhật
-    const res = await p.request().input('mt', mssql.Int, maTour).query('SELECT * FROM dbo.TOUR WHERE MaTour = @mt');
     return { success: true, maTour, tour: res.recordset[0] };
   } catch (err) {
     await tx.rollback();
@@ -532,27 +615,7 @@ async function replaceTourDetails(tourId, details, userId = null) {
       const delReq = new mssql.Request(tx);
       delReq.input('mt', mssql.Int, maTour);
       await delReq.query('DELETE FROM dbo.LICH_TRINH_DETAIL WHERE MaTour = @mt');
-
-      for (const d of normalizedItin) {
-        const title = (d.title || `Khám phá ngày ${d.day}`).slice(0, 200);
-        const parts = [];
-        if (d.morning) parts.push(`BUỔI SÁNG\n${d.morning}`);
-        if (d.afternoon) parts.push(`BUỔI CHIỀU\n${d.afternoon}`);
-        if (d.evening) parts.push(`BUỔI TỐI\n${d.evening}`);
-        if (d.description && parts.length === 0) parts.push(d.description);
-        const fullDesc = parts.length > 0 ? parts.join('\n\n') : 'Tham quan theo chương trình';
-
-        const insReq = new mssql.Request(tx);
-        insReq.input('mt', mssql.Int, maTour);
-        insReq.input('ngay', mssql.Int, d.day);
-        insReq.input('tieude', mssql.NVarChar(200), title);
-        insReq.input('noidung', mssql.NVarChar(mssql.MAX), fullDesc);
-        insReq.input('buaan', mssql.NVarChar(100), (d.meals || 'Sáng, Trưa, Tối').slice(0, 100));
-        await insReq.query(`
-          INSERT INTO dbo.LICH_TRINH_DETAIL (MaTour, NgayThu, TieuDeNgay, NoiDungChiTiet, BuaAn)
-          VALUES (@mt, @ngay, @tieude, @noidung, @buaan)
-        `);
-      }
+      await insertItineraryRows(tx, maTour, normalizedItin);
     }
 
     // 3. Ghi vết AUDITLOG bảo toàn đầy đủ chi phí gốc nội bộ & lịch trình
@@ -591,7 +654,7 @@ async function replaceTourDetails(tourId, details, userId = null) {
  */
 async function createTour(tourData, userId = null) {
   const p = await getPool();
-  if (!p) return null;
+  if (!p) throw new Error("SQL Server is unavailable.");
   const tx = new mssql.Transaction(p);
   await tx.begin();
   try {
@@ -602,6 +665,16 @@ async function createTour(tourData, userId = null) {
     const gia = Number(tourData.price) || 2000000;
     const anh = String(tourData.image || (Array.isArray(tourData.images) ? tourData.images[0] : 'assets/images/halong.png')).slice(0, 255);
     const active = tourData.active !== undefined ? (tourData.active ? 1 : 0) : 1;
+    const tourCode = String(tourData.id || "").trim().toUpperCase() || null;
+    const slug = String(tourData.slug || (tourCode ? tourCode.toLowerCase() : `tour-${Date.now()}`)).slice(0, 180);
+    const region = String(tourData.region || "north").slice(0, 30);
+    const originalPrice = Number(tourData.original_price ?? tourData.originalPrice ?? gia) || gia;
+    const inclusions = JSON.stringify(Array.isArray(tourData.inclusions) ? tourData.inclusions : []);
+    const exclusions = JSON.stringify(Array.isArray(tourData.exclusions) ? tourData.exclusions : []);
+    const terms = JSON.stringify(Array.isArray(tourData.terms) ? tourData.terms : []);
+    const itineraryJson = typeof tourData.itinerary_json === "string"
+      ? tourData.itinerary_json
+      : JSON.stringify(Array.isArray(tourData.itinerary) ? tourData.itinerary : []);
 
     const tReq = new mssql.Request(tx);
     tReq.input('catId', mssql.Int, catId);
@@ -611,11 +684,32 @@ async function createTour(tourData, userId = null) {
     tReq.input('gia', mssql.Decimal(18, 2), gia);
     tReq.input('anh', mssql.VarChar(255), anh);
     tReq.input('tt', mssql.Bit, active);
+    tReq.input('tourCode', mssql.VarChar(40), tourCode);
+    tReq.input('slug', mssql.VarChar(180), slug);
+    tReq.input('region', mssql.NVarChar(30), region);
+    tReq.input('duration', mssql.NVarChar(30), String(tourData.duration || "3N2Đ").slice(0, 30));
+    tReq.input('departure', mssql.NVarChar(255), String(tourData.departure || "Hà Nội / TP.HCM").slice(0, 255));
+    tReq.input('transport', mssql.NVarChar(255), String(tourData.transport || "Xe du lịch").slice(0, 255));
+    tReq.input('originalPrice', mssql.Decimal(18, 2), originalPrice);
+    tReq.input('flashSale', mssql.Bit, tourData.flash_sale || tourData.isFlashSale ? 1 : 0);
+    tReq.input('badge', mssql.NVarChar(80), String(tourData.badge || "").slice(0, 80));
+    tReq.input('inclusions', mssql.NVarChar(mssql.MAX), inclusions);
+    tReq.input('exclusions', mssql.NVarChar(mssql.MAX), exclusions);
+    tReq.input('terms', mssql.NVarChar(mssql.MAX), terms);
+    tReq.input('itineraryJson', mssql.NVarChar(mssql.MAX), itineraryJson);
 
     const insRes = await tReq.query(`
-      INSERT INTO dbo.TOUR (MaDanhMuc, TenTour, MoTaChiTiet, LichTrinhTongQuan, GiaKhuyenNghi, HinhAnhDaiDien, TrangThai)
+      INSERT INTO dbo.TOUR (
+        MaDanhMuc, TenTour, MoTaChiTiet, LichTrinhTongQuan, GiaKhuyenNghi, HinhAnhDaiDien, TrangThai,
+        TourCode, Slug, Region, Duration, Departure, Transport, OriginalPrice, FlashSale, Badge,
+        InclusionsJson, ExclusionsJson, TermsJson, ItineraryJson
+      )
       OUTPUT INSERTED.MaTour
-      VALUES (@catId, @ten, @mota, @lt, @gia, @anh, @tt)
+      VALUES (
+        @catId, @ten, @mota, @lt, @gia, @anh, @tt,
+        @tourCode, @slug, @region, @duration, @departure, @transport, @originalPrice, @flashSale, @badge,
+        @inclusions, @exclusions, @terms, @itineraryJson
+      )
     `);
     const newMaTour = insRes.recordset[0].MaTour;
 
@@ -639,8 +733,8 @@ async function createTour(tourData, userId = null) {
     `);
     const newMaChuyen = sRes.recordset?.[0]?.MaChuyen;
     if (newMaChuyen) {
-      dynamicSchedMap.set(String(newMaChuyen), newMaChuyen);
-      dynamicSchedMap.set('SCHED-' + newMaChuyen, newMaChuyen);
+      cacheResolution(dynamicSchedMap, String(newMaChuyen), newMaChuyen);
+      cacheResolution(dynamicSchedMap, 'SCHED-' + newMaChuyen, newMaChuyen);
     }
 
     // Chèn chi tiết lịch trình vào dbo.LICH_TRINH_DETAIL nếu có
@@ -649,26 +743,11 @@ async function createTour(tourData, userId = null) {
     if (rawItin) {
       const parsedItin = (typeof rawItin === 'string') ? JSON.parse(rawItin) : rawItin;
       normalizedItin = normalizeItineraryDays(parsedItin);
-      for (const d of normalizedItin) {
-        const title = (d.title || `Khám phá ngày ${d.day}`).slice(0, 200);
-        const parts = [];
-        if (d.morning) parts.push(`BUỔI SÁNG\n${d.morning}`);
-        if (d.afternoon) parts.push(`BUỔI CHIỀU\n${d.afternoon}`);
-        if (d.evening) parts.push(`BUỔI TỐI\n${d.evening}`);
-        if (d.description && parts.length === 0) parts.push(d.description);
-        const fullDesc = parts.length > 0 ? parts.join('\n\n') : 'Tham quan theo chương trình';
+      await insertItineraryRows(tx, newMaTour, normalizedItin);
+    }
 
-        const insItinReq = new mssql.Request(tx);
-        insItinReq.input('mt', mssql.Int, newMaTour);
-        insItinReq.input('ngay', mssql.Int, d.day);
-        insItinReq.input('tieude', mssql.NVarChar(200), title);
-        insItinReq.input('noidung', mssql.NVarChar(mssql.MAX), fullDesc);
-        insItinReq.input('buaan', mssql.NVarChar(100), (d.meals || 'Sáng, Trưa, Tối').slice(0, 100));
-        await insItinReq.query(`
-          INSERT INTO dbo.LICH_TRINH_DETAIL (MaTour, NgayThu, TieuDeNgay, NoiDungChiTiet, BuaAn)
-          VALUES (@mt, @ngay, @tieude, @noidung, @buaan)
-        `);
-      }
+    if (tourData.images || tourData.image) {
+      await replaceTourImages(tx, newMaTour, tourData.images || [tourData.image]);
     }
 
     // Ghi Audit Log
@@ -690,12 +769,9 @@ async function createTour(tourData, userId = null) {
 
     await tx.commit();
     if (tourData.id) {
-      dynamicTourMap.set(String(tourData.id).toUpperCase(), newMaTour);
+      cacheResolution(dynamicTourMap, String(tourData.id).toUpperCase(), newMaTour);
     }
     console.log(`[SQL SERVER] COMMITTED CREATE dbo.TOUR (MaTour: ${newMaTour}, MaChuyen: ${newMaChuyen})`);
-    if (tourData.images || tourData.image) {
-      syncTourImages(newMaTour, tourData.images || [tourData.image]).catch(() => { });
-    }
     return { success: true, maTour: newMaTour, maChuyen: newMaChuyen };
   } catch (err) {
     await tx.rollback();
@@ -807,8 +883,7 @@ async function updateSchedule(scheduleId, patchData, userId = null) {
   if (!p) throw new Error("Chưa kết nối được với Microsoft SQL Server.");
   const maChuyen = await resolveMaChuyen(p, scheduleId, patchData.tour_id || patchData.tourId);
   if (!maChuyen) {
-    console.warn(`[SQL SERVER] Schedule ${scheduleId} not mapped in dbo.CHUYENKHOIHANH`);
-    return { success: true, localOnly: true };
+    throw new Error(`Lịch khởi hành ${scheduleId} không tồn tại trong SQL Server.`);
   }
 
   const tx = new mssql.Transaction(p);
@@ -890,8 +965,7 @@ async function deleteSchedule(scheduleId, userId = null, tourId = null) {
   if (!p) throw new Error("Chưa kết nối được với Microsoft SQL Server.");
   const maChuyen = await resolveMaChuyen(p, scheduleId, tourId);
   if (!maChuyen) {
-    console.warn(`[SQL SERVER] Schedule ${scheduleId} not mapped in dbo.CHUYENKHOIHANH`);
-    return { success: true, localOnly: true };
+    throw new Error(`Lịch khởi hành ${scheduleId} không tồn tại trong SQL Server.`);
   }
 
   const tx = new mssql.Transaction(p);
@@ -941,20 +1015,27 @@ async function createBooking({
   infants = 0,
   totalSeats = 1,
   totalPrice = 0,
+  subtotalPrice = totalPrice,
+  discountAmount = 0,
   note = "",
   bookingRef = "",
   bookingId = "",
+  tourTitle = "",
+  idempotencyKey = null,
+  payloadFingerprint = null,
   voucherCode = null,
+  voucherName = null,
   userId = null,
+  expiresAt = null,
   passengers = [],
   tx: externalTx = null
 }) {
   const p = await getPool();
-  if (!p) return { success: true, offline: true };
+  if (!p) throw new Error("SQL Server is unavailable.");
 
   const maChuyen = await resolveMaChuyen(p, scheduleId, tourId);
   if (!maChuyen) {
-    return { success: true, localOnly: true };
+    throw new Error(`Lịch khởi hành ${scheduleId} không tồn tại trong SQL Server.`);
   }
 
   const isExternalTx = Boolean(externalTx);
@@ -998,17 +1079,20 @@ async function createBooking({
     uReq.input('name', mssql.NVarChar(100), nameStr);
     uReq.input('phone', mssql.VarChar(15), phoneStr);
 
-    const userRes = await uReq.query(`
-      DECLARE @uid INT;
-      SELECT TOP 1 @uid = MaNguoiDung FROM dbo.NGUOIDUNG WHERE LOWER(Email) = @email;
-      IF @uid IS NULL
-      BEGIN
-        INSERT INTO dbo.NGUOIDUNG (HoTen, Email, SoDienThoai, MatKhau, DiaChi, TrangThai, NgayTao)
-        VALUES (@name, @email, @phone, '$2a$12$GUEST_PASSWORD_AUTO_REGISTERED_HASH', N'Việt Nam', 1, GETDATE());
-        SET @uid = SCOPE_IDENTITY();
-      END
-      SELECT @uid AS MaNguoiDung;
-    `);
+    const suppliedUserId = Number(userId);
+    const userRes = Number.isInteger(suppliedUserId) && suppliedUserId > 0
+      ? { recordset: [{ MaNguoiDung: suppliedUserId }] }
+      : await uReq.query(`
+        DECLARE @uid INT;
+        SELECT TOP 1 @uid = MaNguoiDung FROM dbo.NGUOIDUNG WITH (UPDLOCK, HOLDLOCK) WHERE LOWER(Email) = @email;
+        IF @uid IS NULL
+        BEGIN
+          INSERT INTO dbo.NGUOIDUNG (HoTen, Email, SoDienThoai, MatKhau, DiaChi, VaiTro, TrangThai, NgayTao)
+          VALUES (@name, @email, @phone, '$2a$12$GUEST_PASSWORD_AUTO_REGISTERED_HASH', N'Việt Nam', N'CUSTOMER', 1, GETDATE());
+          SET @uid = CONVERT(INT, SCOPE_IDENTITY());
+        END
+        SELECT @uid AS MaNguoiDung;
+      `);
 
     const maKhachHang = userRes.recordset[0].MaNguoiDung;
 
@@ -1020,10 +1104,39 @@ async function createBooking({
     bReq.input('mc', mssql.Int, maChuyen);
     bReq.input('slk', mssql.Int, requestedSeats);
     bReq.input('tt', mssql.Decimal(18, 2), totalPrice);
+    bReq.input('bookingId', mssql.NVarChar(36), bookingId || null);
+    bReq.input('bookingRef', mssql.VarChar(30), bookingRef || null);
+    bReq.input('idempotencyKey', mssql.NVarChar(100), idempotencyKey || null);
+    bReq.input('fingerprint', mssql.VarChar(64), payloadFingerprint || null);
+    bReq.input('tourTitle', mssql.NVarChar(255), String(tourTitle || ""));
+    bReq.input('customerName', mssql.NVarChar(120), nameStr);
+    bReq.input('customerPhone', mssql.VarChar(20), phoneStr);
+    bReq.input('customerEmail', mssql.VarChar(254), emailStr);
+    bReq.input('note', mssql.NVarChar(500), String(note || "").slice(0, 500));
+    bReq.input('adults', mssql.Int, Number(adults) || 1);
+    bReq.input('children', mssql.Int, Number(children) || 0);
+    bReq.input('infants', mssql.Int, Number(infants) || 0);
+    bReq.input('subtotal', mssql.Decimal(18, 2), Number(subtotalPrice) || 0);
+    bReq.input('discount', mssql.Decimal(18, 2), Number(discountAmount) || 0);
+    bReq.input('voucherCode', mssql.VarChar(50), voucherCode || null);
+    bReq.input('voucherName', mssql.NVarChar(150), voucherName || null);
+    bReq.input('expiresAt', mssql.DateTime2, expiresAt ? new Date(expiresAt) : new Date(Date.now() + 15 * 60 * 1000));
 
     const datTourRes = await bReq.query(`
-      INSERT INTO dbo.DATTOUR (MaKhachHang, MaChuyen, NgayDat, SoLuongKhach, TongTien, TrangThaiDat, TrangThaiThanhToan)
-      VALUES (@mkh, @mc, GETDATE(), @slk, @tt, N'Chờ xác nhận', N'Chưa thanh toán');
+      INSERT INTO dbo.DATTOUR (
+        MaKhachHang, MaChuyen, NgayDat, SoLuongKhach, TongTien, TrangThaiDat,
+        TrangThaiThanhToan, BookingId, Reference, IdempotencyKey, PayloadFingerprint,
+        TourTitleSnapshot, CustomerName, CustomerPhone, CustomerEmail, Note,
+        Adults, Children, Infants, SubtotalPrice, DiscountAmount, VoucherCode,
+        VoucherName, ExpiresAt, UpdatedAt
+      )
+      VALUES (
+        @mkh, @mc, GETDATE(), @slk, @tt, N'Chờ xác nhận',
+        N'Chưa thanh toán', @bookingId, @bookingRef, @idempotencyKey, @fingerprint,
+        @tourTitle, @customerName, @customerPhone, @customerEmail, @note,
+        @adults, @children, @infants, @subtotal, @discount, @voucherCode,
+        @voucherName, @expiresAt, SYSUTCDATETIME()
+      );
       SELECT CAST(SCOPE_IDENTITY() AS INT) AS MaDatTour;
     `);
 
@@ -1099,47 +1212,34 @@ async function createBooking({
  */
 async function cancelBooking({ bookingRef, bookingId, scheduleId, seats = 1, userId = null, tourId = null }) {
   const p = await getPool();
-  if (!p) return;
+  if (!p) throw new Error("SQL Server is unavailable.");
 
   const tx = new mssql.Transaction(p);
   await tx.begin();
   try {
     const maChuyen = await resolveMaChuyen(p, scheduleId, tourId);
-    let cancelledInDatTour = false;
+    const findReq = new mssql.Request(tx);
+    findReq.input('bookingRef', mssql.VarChar(30), bookingRef || null);
+    findReq.input('bookingId', mssql.NVarChar(36), bookingId || null);
+    findReq.input('scheduleId', mssql.Int, maChuyen);
+    const findRes = await findReq.query(`
+      SELECT TOP 1 MaDatTour
+      FROM dbo.DATTOUR WITH (UPDLOCK, HOLDLOCK)
+      WHERE (@bookingRef IS NOT NULL AND Reference = @bookingRef)
+         OR (@bookingId IS NOT NULL AND BookingId = @bookingId)
+      ORDER BY MaDatTour DESC
+    `);
+    const maDatTour = findRes.recordset?.[0]?.MaDatTour;
+    if (!maDatTour) throw new Error("Không tìm thấy đơn đặt tour trên SQL Server.");
 
-    // Tìm kiếm đơn trong AUDITLOG bằng bookingRef hoặc bookingId
-    if (bookingRef || bookingId) {
-      const searchRef = '%' + (bookingRef || bookingId) + '%';
-      const findReq = new mssql.Request(tx);
-      findReq.input('ref', mssql.NVarChar(mssql.MAX), searchRef);
-      const findRes = await findReq.query(`
-        SELECT TOP 1 TRY_CAST(JSON_VALUE(DuLieuMoi, '$.maDatTour') AS INT) AS MaDatTour
-        FROM dbo.AUDITLOG
-        WHERE HanhDong = 'BOOKING_SQLSERVER_CREATED' AND DuLieuMoi LIKE @ref
-        ORDER BY MaLog DESC
-      `);
-      const maDatTour = findRes.recordset?.[0]?.MaDatTour;
-      if (maDatTour) {
-        const uReq = new mssql.Request(tx);
-        uReq.input('mdt', mssql.Int, maDatTour);
-        // Trigger TRG_DATTOUR_HandleCancellation tự động hoàn chỗ trên CHUYENKHOIHANH
-        await uReq.query(`UPDATE dbo.DATTOUR SET TrangThaiDat = N'Đã hủy' WHERE MaDatTour = @mdt`);
-        cancelledInDatTour = true;
-      }
-    }
-
-    if (!cancelledInDatTour && maChuyen) {
-      // Cập nhật trực tiếp CHUYENKHOIHANH nếu không tìm thấy MaDatTour
-      const sReq = new mssql.Request(tx);
-      sReq.input('mc', mssql.Int, maChuyen);
-      sReq.input('seats', mssql.Int, Number(seats) || 1);
-      await sReq.query(`
-        UPDATE dbo.CHUYENKHOIHANH
-        SET SoChoDaDat = CASE WHEN SoChoDaDat >= @seats THEN SoChoDaDat - @seats ELSE 0 END,
-            TrangThaiChuyen = N'Mở bán'
-        WHERE MaChuyen = @mc
-      `);
-    }
+    const uReq = new mssql.Request(tx);
+    uReq.input('mdt', mssql.Int, maDatTour);
+    uReq.input('reason', mssql.NVarChar(1000), "Đơn đã hủy");
+    await uReq.query(`
+      UPDATE dbo.DATTOUR
+      SET TrangThaiDat = N'Đã hủy', CancellationReason = @reason, UpdatedAt = SYSUTCDATETIME()
+      WHERE MaDatTour = @mdt AND TrangThaiDat <> N'Đã hủy'
+    `);
 
     const aReq = new mssql.Request(tx);
     aReq.input('uid', mssql.Int, userId ? Number(userId) || null : null);
@@ -1160,85 +1260,94 @@ async function cancelBooking({ bookingRef, bookingId, scheduleId, seats = 1, use
   }
 }
 
+async function createRefundRequest({ bookingId, bookingRef, reason = "", bankInfo = "", userId }) {
+  const p = await getPool();
+  if (!p) throw new Error("SQL Server is unavailable.");
+  const req = p.request();
+  req.input("bookingId", mssql.NVarChar(100), String(bookingId || ""));
+  req.input("bookingRef", mssql.VarChar(30), bookingRef || null);
+  const found = await req.query(`
+    SELECT TOP (1) MaDatTour, MaKhachHang
+    FROM dbo.DATTOUR
+    WHERE BookingId = @bookingId OR Reference = @bookingId
+       OR (@bookingRef IS NOT NULL AND Reference = @bookingRef)
+    ORDER BY MaDatTour DESC
+  `);
+  const booking = found.recordset[0];
+  if (!booking) throw new Error("Không tìm thấy đơn đặt tour trên SQL Server.");
+  if (Number(userId) !== Number(booking.MaKhachHang)) {
+    throw new Error("Đơn đặt tour không thuộc tài khoản yêu cầu.");
+  }
+  const refundReq = p.request();
+  refundReq.input("MaDatTour", mssql.Int, booking.MaDatTour);
+  refundReq.input("MaNguoiDung", mssql.Int, Number(userId));
+  refundReq.input("LyDo", mssql.NVarChar(1000), String(reason || "Khách yêu cầu hoàn tiền"));
+  refundReq.input("ThongTinNganHang", mssql.NVarChar(500), String(bankInfo || ""));
+  refundReq.output("MaYeuCauMoi", mssql.BigInt);
+  const result = await refundReq.execute("dbo.sp_TaoYeuCauHoanTien");
+  return { success: true, requestId: result.output.MaYeuCauMoi };
+}
+
+async function approveRefund({ bookingId, bookingRef, refundReference, amount, notes = "", userId }) {
+  const p = await getPool();
+  if (!p) throw new Error("SQL Server is unavailable.");
+  const req = p.request();
+  req.input("bookingId", mssql.NVarChar(100), String(bookingId || ""));
+  req.input("bookingRef", mssql.VarChar(30), bookingRef || null);
+  const result = await req.query(`
+    SELECT TOP (1) b.MaDatTour, r.MaYeuCau
+    FROM dbo.DATTOUR AS b
+    JOIN dbo.YEUCAU_HOANTIEN_DOILICH AS r ON r.MaDatTour = b.MaDatTour
+    WHERE (b.BookingId = @bookingId OR b.Reference = @bookingId
+       OR (@bookingRef IS NOT NULL AND b.Reference = @bookingRef))
+      AND r.LoaiYeuCau = N'HOAN_TIEN' AND r.TrangThai = N'CHO_DUYET'
+    ORDER BY r.NgayTao DESC
+  `);
+  const pending = result.recordset[0];
+  if (!pending) throw new Error("Không tìm thấy yêu cầu hoàn tiền đang chờ duyệt.");
+  const approveReq = p.request();
+  approveReq.input("MaYeuCau", mssql.BigInt, pending.MaYeuCau);
+  approveReq.input("MaNguoiXuLy", mssql.Int, Number(userId));
+  approveReq.input("MaGiaoDichHoan", mssql.VarChar(100), String(refundReference));
+  approveReq.input("GhiChu", mssql.NVarChar(1000), String(notes || ""));
+  approveReq.input("SoTienHoan", mssql.Decimal(18, 2), amount == null ? null : Number(amount));
+  const approved = await approveReq.execute("dbo.sp_DuyetHoanTien");
+  return { success: true, ...(approved.recordset?.[0] || {}) };
+}
+
 /**
  * 10. RECORD PAYMENT (Ghi nhận thanh toán vào dbo.THANHTOAN & cập nhật dbo.DATTOUR)
  */
 async function recordPayment({ bookingId, bookingRef, method = "Chuyển khoản SePay", amount = 0, transactionCode = "", userId = null }) {
   const p = await getPool();
-  if (!p) return { success: true, offline: true };
-
+  if (!p) throw new Error("SQL Server is unavailable.");
   const tx = new mssql.Transaction(p);
   await tx.begin();
   try {
-    let maDatTour = null;
-
-    // 1. Tìm MaDatTour từ AUDITLOG hoặc bookingRef
-    if (bookingRef || bookingId) {
-      const searchRef = '%' + (bookingRef || bookingId) + '%';
-      const findReq = new mssql.Request(tx);
-      findReq.input('ref', mssql.NVarChar(mssql.MAX), searchRef);
-      const findRes = await findReq.query(`
-        SELECT TOP 1 TRY_CAST(JSON_VALUE(DuLieuMoi, '$.maDatTour') AS INT) AS MaDatTour
-        FROM dbo.AUDITLOG
-        WHERE HanhDong = 'BOOKING_SQLSERVER_CREATED' AND DuLieuMoi LIKE @ref
-        ORDER BY MaLog DESC
-      `);
-      maDatTour = findRes.recordset?.[0]?.MaDatTour;
-    }
-
-    if (!maDatTour) {
-      const findDtReq = new mssql.Request(tx);
-      findDtReq.input('amt', mssql.Decimal(18, 2), Number(amount) || 0);
-      const dtRes = await findDtReq.query(`
-        SELECT TOP 1 MaDatTour FROM dbo.DATTOUR 
-        WHERE TrangThaiThanhToan = N'Chưa thanh toán' AND (@amt <= 0 OR TongTien = @amt)
-        ORDER BY MaDatTour DESC
-      `);
-      maDatTour = dtRes.recordset?.[0]?.MaDatTour;
-    }
-
-    if (maDatTour) {
-      // 2. Cập nhật dbo.DATTOUR thành Đã xác nhận & Đã thanh toán
-      const uReq = new mssql.Request(tx);
-      uReq.input('mdt', mssql.Int, maDatTour);
-      await uReq.query(`
-        UPDATE dbo.DATTOUR 
-        SET TrangThaiDat = N'Đã xác nhận', TrangThaiThanhToan = N'Đã thanh toán' 
-        WHERE MaDatTour = @mdt
-      `);
-
-      // 3. Thêm bản ghi giao dịch thanh toán vào dbo.THANHTOAN
-      const tReq = new mssql.Request(tx);
-      tReq.input('mdt', mssql.Int, maDatTour);
-      tReq.input('pt', mssql.NVarChar(50), String(method || "Chuyển khoản SePay").slice(0, 50));
-      tReq.input('st', mssql.Decimal(18, 2), Number(amount) || 0);
-      tReq.input('mgd', mssql.VarChar(100), String(transactionCode || bookingRef || "TX-" + Date.now()).slice(0, 100));
-      await tReq.query(`
-        INSERT INTO dbo.THANHTOAN (MaDatTour, PhuongThuc, SoTien, NgayThanhToan, MaGiaoDich, TrangThai)
-        VALUES (@mdt, @pt, @st, GETDATE(), @mgd, N'Thành công')
-      `);
-    }
-
-    // 4. Ghi AUDITLOG
-    const aReq = new mssql.Request(tx);
-    aReq.input('uid', mssql.Int, userId ? Number(userId) || null : null);
-    aReq.input('hd', mssql.NVarChar(100), 'PAYMENT_SQLSERVER_CONFIRMED');
-    aReq.input('moi', mssql.NVarChar(mssql.MAX), JSON.stringify({
-      maDatTour,
-      bookingRef,
-      bookingId,
-      amount,
-      method,
-      transactionCode
-    }));
-    await aReq.query(`
-      INSERT INTO dbo.AUDITLOG (MaNguoiThucHien, HanhDong, DuLieuCu, DuLieuMoi, ThoiGian)
-      VALUES (@uid, @hd, NULL, @moi, GETDATE())
+    const findReq = new mssql.Request(tx);
+    findReq.input('bookingRef', mssql.VarChar(30), bookingRef || null);
+    findReq.input('bookingId', mssql.NVarChar(36), bookingId || null);
+    const findRes = await findReq.query(`
+      SELECT TOP (1) MaDatTour, TongTien
+      FROM dbo.DATTOUR WITH (UPDLOCK, HOLDLOCK)
+      WHERE (@bookingRef IS NOT NULL AND Reference = @bookingRef)
+         OR (@bookingId IS NOT NULL AND BookingId = @bookingId)
+      ORDER BY MaDatTour DESC
     `);
+    const booking = findRes.recordset[0];
+    if (!booking) throw new Error("Không tìm thấy đơn đặt tour trên SQL Server.");
+
+    const paymentRequest = new mssql.Request(tx);
+    paymentRequest.input('MaDatTour', mssql.Int, booking.MaDatTour);
+    paymentRequest.input('PhuongThuc', mssql.NVarChar(50), String(method).slice(0, 50));
+    paymentRequest.input('SoTien', mssql.Decimal(18, 2), Number(amount) || Number(booking.TongTien));
+    paymentRequest.input('MaGiaoDich', mssql.VarChar(100), String(transactionCode || bookingRef || "TX-" + Date.now()).slice(0, 100));
+    paymentRequest.input('MaAdmin', mssql.Int, Number(userId) || null);
+    await paymentRequest.execute("dbo.sp_XacNhanThanhToanDonTour");
 
     await tx.commit();
-    console.log(`[SQL SERVER] COMMITTED PAYMENT (MaDatTour: ${maDatTour}, Ref: ${bookingRef || bookingId}, Amount: ${amount})`);
-    return { success: true, maDatTour };
+    console.log(`[SQL SERVER] COMMITTED PAYMENT (MaDatTour: ${booking.MaDatTour}, Ref: ${bookingRef || bookingId}, Amount: ${amount})`);
+    return { success: true, maDatTour: booking.MaDatTour };
   } catch (err) {
     await tx.rollback().catch(() => { });
     console.error('[SQL SERVER] ROLLBACK PAYMENT:', err.message);
@@ -1249,76 +1358,41 @@ async function recordPayment({ bookingId, bookingRef, method = "Chuyển khoản
 /**
  * 11. CREATE REVIEW (Thêm đánh giá vào dbo.DANHGIA)
  */
-async function createReview({ tourId, bookingId = null, rating = 5, content = "", image = "", userId = null }) {
+async function createReview({ tourId, bookingId, rating = 5, content = "", image = "", userId }) {
   const p = await getPool();
-  if (!p) return { success: true, offline: true };
+  if (!p) throw new Error("SQL Server is unavailable.");
+  if (!bookingId || !userId) throw new Error("A completed booking owned by the current user is required.");
 
   const tx = new mssql.Transaction(p);
   await tx.begin();
   try {
-    let maDatTour = null;
+    const maTour = tourId ? await resolveMaTour(p, tourId) : null;
+    const bookingRequest = new mssql.Request(tx);
+    bookingRequest.input('bookingId', mssql.NVarChar(100), String(bookingId));
+    bookingRequest.input('userId', mssql.Int, Number(userId));
+    bookingRequest.input('maTour', mssql.Int, maTour);
+    const bookingResult = await bookingRequest.query(`
+      SELECT TOP (1) b.MaDatTour
+      FROM dbo.DATTOUR AS b WITH (UPDLOCK, HOLDLOCK)
+      JOIN dbo.CHUYENKHOIHANH AS c ON c.MaChuyen = b.MaChuyen
+      WHERE (b.BookingId = @bookingId OR b.Reference = @bookingId
+             OR b.MaDatTour = TRY_CONVERT(INT, @bookingId))
+        AND b.MaKhachHang = @userId
+        AND b.TrangThaiDat = N'Đã hoàn thành'
+        AND (@maTour IS NULL OR c.MaTour = @maTour)
+        AND NOT EXISTS (SELECT 1 FROM dbo.DANHGIA AS r WHERE r.MaDatTour = b.MaDatTour)
+    `);
+    const maDatTour = bookingResult.recordset[0]?.MaDatTour;
+    if (!maDatTour) throw new Error("Không tìm thấy đơn hoàn thành của tài khoản này hoặc đơn đã được đánh giá.");
 
-    if (bookingId) {
-      const bReq = new mssql.Request(tx);
-      bReq.input('ref', mssql.NVarChar(mssql.MAX), '%' + bookingId + '%');
-      const bRes = await bReq.query(`
-        SELECT TOP 1 TRY_CAST(JSON_VALUE(DuLieuMoi, '$.maDatTour') AS INT) AS MaDatTour
-        FROM dbo.AUDITLOG
-        WHERE HanhDong = 'BOOKING_SQLSERVER_CREATED' AND DuLieuMoi LIKE @ref
-        ORDER BY MaLog DESC
-      `);
-      maDatTour = bRes.recordset?.[0]?.MaDatTour;
+    const starCount = Number(rating);
+    if (!Number.isInteger(starCount) || starCount < 1 || starCount > 5) {
+      throw new Error("Rating must be an integer from 1 to 5.");
     }
-
-    if (!maDatTour && tourId) {
-      const maTour = await resolveMaTour(p, tourId);
-      if (maTour) {
-        const findDtReq = new mssql.Request(tx);
-        findDtReq.input('mt', mssql.Int, maTour);
-        const dtRes = await findDtReq.query(`
-          SELECT TOP 1 dt.MaDatTour
-          FROM dbo.DATTOUR dt
-          JOIN dbo.CHUYENKHOIHANH ck ON dt.MaChuyen = ck.MaChuyen
-          WHERE ck.MaTour = @mt AND NOT EXISTS (SELECT 1 FROM dbo.DANHGIA dg WHERE dg.MaDatTour = dt.MaDatTour)
-          ORDER BY dt.MaDatTour DESC
-        `);
-        maDatTour = dtRes.recordset?.[0]?.MaDatTour;
-      }
-    }
-
-    if (!maDatTour) {
-      // Tìm đơn đặt tour chưa có đánh giá để tuân thủ ràng buộc duy nhất UQ_DANHGIA_MaDatTour
-      const anyDt = await tx.request().query(`
-        SELECT TOP 1 dt.MaDatTour
-        FROM dbo.DATTOUR dt
-        WHERE NOT EXISTS (SELECT 1 FROM dbo.DANHGIA dg WHERE dg.MaDatTour = dt.MaDatTour)
-        ORDER BY dt.MaDatTour DESC
-      `);
-      maDatTour = anyDt.recordset?.[0]?.MaDatTour;
-    }
-
-    // Nếu vẫn chưa có đơn chưa đánh giá, tạo 1 đơn hoàn thành mới hợp lệ
-    if (!maDatTour) {
-      const createDt = await tx.request().query(`
-        DECLARE @mc INT;
-        SELECT TOP 1 @mc = MaChuyen FROM dbo.CHUYENKHOIHANH;
-        INSERT INTO dbo.DATTOUR (MaKhachHang, MaChuyen, NgayDat, SoLuongKhach, TongTien, TrangThaiDat, TrangThaiThanhToan)
-        VALUES (1, @mc, GETDATE(), 1, 2000000, N'Đã hoàn thành', N'Đã thanh toán');
-        SELECT CAST(SCOPE_IDENTITY() AS INT) AS MaDatTour;
-      `);
-      maDatTour = createDt.recordset?.[0]?.MaDatTour;
-    } else {
-      // Đảm bảo đơn ở trạng thái 'Đã hoàn thành' để thỏa mãn Trigger TRG_DANHGIA_CheckCompletedTour
-      const compReq = new mssql.Request(tx);
-      compReq.input('mdt', mssql.Int, maDatTour);
-      await compReq.query(`UPDATE dbo.DATTOUR SET TrangThaiDat = N'Đã hoàn thành' WHERE MaDatTour = @mdt`);
-    }
-
-    const starCount = Math.min(5, Math.max(1, Number(rating) || 5));
     const rReq = new mssql.Request(tx);
     rReq.input('mdt', mssql.Int, maDatTour);
     rReq.input('star', mssql.TinyInt, starCount);
-    rReq.input('nd', mssql.NVarChar(mssql.MAX), String(content || "Chuyến đi tuyệt vời!").slice(0, 2000));
+    rReq.input('nd', mssql.NVarChar(2000), String(content || "Chuyến đi tuyệt vời!").slice(0, 2000));
     rReq.input('img', mssql.NVarChar(500), image ? String(image).slice(0, 500) : null);
     const rRes = await rReq.query(`
       INSERT INTO dbo.DANHGIA (MaDatTour, SoSao, NoiDung, HinhAnh, NgayDanhGia, TrangThaiHienThi, PhanHoiAdmin)
@@ -1352,15 +1426,12 @@ async function createReview({ tourId, bookingId = null, rating = 5, content = ""
  */
 async function getReviews(tourId = null) {
   const p = await getPool();
-  if (!p) return [];
-  try {
-    let maTour = null;
-    if (tourId) {
-      maTour = await resolveMaTour(p, tourId);
-    }
-    const req = p.request();
-    req.input('mt', mssql.Int, maTour);
-    const res = await req.query(`
+  if (!p) throw new Error("SQL Server is unavailable.");
+  let maTour = null;
+  if (tourId) maTour = await resolveMaTour(p, tourId);
+  const req = p.request();
+  req.input('mt', mssql.Int, maTour);
+  const res = await req.query(`
       SELECT dg.MaDanhGia, dg.MaDatTour, dg.SoSao, dg.NoiDung, dg.HinhAnh, dg.NgayDanhGia,
              dg.TrangThaiHienThi, dg.PhanHoiAdmin,
              dt.MaKhachHang, nd.HoTen AS TenKhachHang,
@@ -1372,23 +1443,19 @@ async function getReviews(tourId = null) {
       LEFT JOIN dbo.NGUOIDUNG nd ON dt.MaKhachHang = nd.MaNguoiDung
       WHERE (@mt IS NULL OR ck.MaTour = @mt) AND dg.TrangThaiHienThi = 1
       ORDER BY dg.NgayDanhGia DESC
-    `);
-    return res.recordset.map(r => ({
-      id: r.MaDanhGia,
-      bookingId: r.MaDatTour,
-      tourId: r.MaTour,
-      tourTitle: r.TenTour,
-      rating: r.SoSao,
-      comment: r.NoiDung,
-      image: r.HinhAnh,
-      customerName: r.TenKhachHang || "Khách Hàng Delta Travel",
-      createdAt: r.NgayDanhGia,
-      adminReply: r.PhanHoiAdmin
-    }));
-  } catch (err) {
-    console.error('[SQL SERVER] Error getReviews:', err.message);
-    return [];
-  }
+  `);
+  return res.recordset.map(r => ({
+    id: r.MaDanhGia,
+    bookingId: r.MaDatTour,
+    tourId: r.MaTour,
+    tourTitle: r.TenTour,
+    rating: r.SoSao,
+    comment: r.NoiDung,
+    image: r.HinhAnh,
+    customerName: r.TenKhachHang || "Khách Hàng Delta Travel",
+    createdAt: r.NgayDanhGia,
+    adminReply: r.PhanHoiAdmin
+  }));
 }
 
 /**
@@ -1396,36 +1463,31 @@ async function getReviews(tourId = null) {
  */
 async function getArticles() {
   const p = await getPool();
-  if (!p) return [];
-  try {
-    const res = await p.request().query(`
+  if (!p) throw new Error("SQL Server is unavailable.");
+  const res = await p.request().query(`
       SELECT b.MaBaiViet, b.TieuDe, b.Slug, b.TomTat, b.NoiDung, b.HinhAnhDaiDien,
              b.LuotXem, b.NgayTao, b.TrangThai, b.MaNguoiDang, u.HoTen AS NguoiDang
       FROM dbo.BAIVIET_QUANGBA b
       LEFT JOIN dbo.NGUOIDUNG u ON b.MaNguoiDang = u.MaNguoiDung
       WHERE b.TrangThai = 1
       ORDER BY b.NgayTao DESC
-    `);
-    return res.recordset.map(r => ({
-      id: r.MaBaiViet,
-      title: r.TieuDe,
-      slug: r.Slug || String(r.MaBaiViet),
-      summary: r.TomTat,
-      content: r.NoiDung,
-      image: r.HinhAnhDaiDien,
-      views: r.LuotXem,
-      author: r.NguoiDang || "Delta Travel",
-      createdAt: r.NgayTao
-    }));
-  } catch (err) {
-    console.error('[SQL SERVER] Error getArticles:', err.message);
-    return [];
-  }
+  `);
+  return res.recordset.map(r => ({
+    id: r.MaBaiViet,
+    title: r.TieuDe,
+    slug: r.Slug || String(r.MaBaiViet),
+    summary: r.TomTat,
+    content: r.NoiDung,
+    image: r.HinhAnhDaiDien,
+    views: r.LuotXem,
+    author: r.NguoiDang || "Delta Travel",
+    createdAt: r.NgayTao
+  }));
 }
 
 async function createArticle({ title, slug = "", summary = "", content = "", image = "", authorId = 1 }) {
   const p = await getPool();
-  if (!p) return { success: true, id: Date.now(), offline: true };
+  if (!p) throw new Error("SQL Server is unavailable.");
   const tx = new mssql.Transaction(p);
   await tx.begin();
   try {
@@ -1464,7 +1526,7 @@ async function createArticle({ title, slug = "", summary = "", content = "", ima
 
 async function updateArticle(articleId, { title, slug, summary, content, image, active = 1 }, userId = null) {
   const p = await getPool();
-  if (!p) return { success: true, id: Number(articleId), offline: true };
+  if (!p) throw new Error("SQL Server is unavailable.");
   const idNum = Number(articleId);
   const tx = new mssql.Transaction(p);
   await tx.begin();
@@ -1507,7 +1569,7 @@ async function updateArticle(articleId, { title, slug, summary, content, image, 
 
 async function deleteArticle(articleId, userId = null) {
   const p = await getPool();
-  if (!p) return { success: true, offline: true };
+  if (!p) throw new Error("SQL Server is unavailable.");
   const idNum = Number(articleId);
   const tx = new mssql.Transaction(p);
   await tx.begin();
@@ -1538,18 +1600,13 @@ async function deleteArticle(articleId, userId = null) {
  */
 async function getCategories() {
   const p = await getPool();
-  if (!p) return [];
-  try {
-    const res = await p.request().query('SELECT MaDanhMuc, TenDanhMuc, MoTa FROM dbo.DANHMUC ORDER BY MaDanhMuc ASC');
-    return res.recordset.map(r => ({
-      id: r.MaDanhMuc,
-      name: r.TenDanhMuc,
-      description: r.MoTa
-    }));
-  } catch (err) {
-    console.error('[SQL SERVER] Error getCategories:', err.message);
-    return [];
-  }
+  if (!p) throw new Error("SQL Server is unavailable.");
+  const res = await p.request().query('SELECT MaDanhMuc, TenDanhMuc, MoTa FROM dbo.DANHMUC ORDER BY MaDanhMuc ASC');
+  return res.recordset.map(r => ({
+    id: r.MaDanhMuc,
+    name: r.TenDanhMuc,
+    description: r.MoTa
+  }));
 }
 
 /**
@@ -1557,381 +1614,26 @@ async function getCategories() {
  */
 async function syncTourImages(maTour, images = []) {
   const p = await getPool();
-  if (!p || !maTour || !Array.isArray(images) || images.length === 0) return;
+  if (!p) throw new Error("SQL Server is unavailable.");
+  if (!maTour || !Array.isArray(images)) throw new TypeError("Tour and image list are required.");
+  const cleanImages = images.slice(0, 12).filter(image =>
+    typeof image === "string" && image.length > 0 && image.length <= 500 && !image.startsWith("data:image/")
+  );
+  const tx = new mssql.Transaction(p);
+  await tx.begin();
   try {
-    for (const imgUrl of images.slice(0, 5)) {
-      if (typeof imgUrl === "string" && imgUrl.length > 0 && !imgUrl.startsWith("data:image/")) {
-        const req = p.request();
-        req.input('mt', mssql.Int, maTour);
-        req.input('url', mssql.VarChar(500), imgUrl.slice(0, 500));
-        await req.query(`
-          IF NOT EXISTS (SELECT 1 FROM dbo.HINHANH_TOUR WHERE MaTour = @mt AND DuongDanAnh = @url)
-          BEGIN
-            INSERT INTO dbo.HINHANH_TOUR (MaTour, DuongDanAnh, GhiChu)
-            VALUES (@mt, @url, N'Hình ảnh thực tế điểm đến tour Delta Travel')
-          END
-        `);
-      }
-    }
-  } catch (err) {
-    console.warn(`[SQL SERVER] syncTourImages (MaTour: ${maTour}):`, err.message);
-  }
-}
-
-/**
- * 16. SYNC USER (Đồng bộ tài khoản người dùng vào dbo.NGUOIDUNG)
- */
-async function syncUser({ name, email, phone = "0900000000", passwordHash = "", address = "Việt Nam" }) {
-  const p = await getPool();
-  if (!p || !email) return;
-  try {
-    const req = p.request();
-    req.input('name', mssql.NVarChar(100), String(name || "Khách Hàng").slice(0, 100));
-    req.input('email', mssql.VarChar(100), String(email).trim().toLowerCase().slice(0, 100));
-    req.input('phone', mssql.VarChar(15), String(phone || "0900000000").trim().slice(0, 15));
-    req.input('pwd', mssql.VarChar(255), String(passwordHash || "$2a$12$DEFAULT_GUEST_HASH").slice(0, 255));
-    req.input('addr', mssql.NVarChar(255), String(address || "Việt Nam").slice(0, 255));
-    const res = await req.query(`
-      DECLARE @uid INT;
-      SELECT TOP 1 @uid = MaNguoiDung FROM dbo.NGUOIDUNG WHERE LOWER(Email) = @email;
-      IF @uid IS NULL
-      BEGIN
-        INSERT INTO dbo.NGUOIDUNG (HoTen, Email, SoDienThoai, MatKhau, DiaChi, TrangThai, NgayTao)
-        VALUES (@name, @email, @phone, @pwd, @addr, 1, GETDATE());
-        SET @uid = SCOPE_IDENTITY();
-      END
-      ELSE
-      BEGIN
-        UPDATE dbo.NGUOIDUNG
-        SET HoTen = @name,
-            SoDienThoai = @phone,
-            DiaChi = @addr,
-            MatKhau = CASE WHEN @pwd LIKE 'scrypt$%' THEN @pwd ELSE MatKhau END
-        WHERE MaNguoiDung = @uid;
-      END
-      SELECT @uid AS MaNguoiDung;
-    `);
-    return res.recordset[0]?.MaNguoiDung;
-  } catch (err) {
-    console.warn(`[SQL SERVER] syncUser (${email}):`, err.message);
-  }
-}
-
-/**
- * 10. SYNC ALL DATA FROM SQL SERVER INTO SQLITE CACHE
- * Đọc toàn bộ danh sách tours, schedules, itineraries từ SQL Server
- * và nạp vào SQLite để đảm bảo đồng bộ 100% hai chiều.
- */
-async function syncAllFromSqlServer(sqliteDb) {
-  try {
-    const p = await getPool();
-    if (!p) return;
-    const toursRes = await p.request().query(`
-      SELECT t.MaTour, t.MaDanhMuc, t.TenTour, t.MoTaChiTiet, t.LichTrinhTongQuan,
-             t.GiaKhuyenNghi, t.HinhAnhDaiDien, t.TrangThai, d.TenDanhMuc
-      FROM dbo.TOUR t
-      JOIN dbo.DANHMUC d ON t.MaDanhMuc = d.MaDanhMuc
-      ORDER BY t.MaTour ASC
-    `);
-
-    const schedRes = await p.request().query(`
-      SELECT MaChuyen, MaTour, NgayKhoiHanh, NgayKetThuc, GiaThucTe, SoChoToiDa, SoChoDaDat, TrangThaiChuyen
-      FROM dbo.CHUYENKHOIHANH
-      ORDER BY NgayKhoiHanh ASC
-    `);
-
-    const itinRes = await p.request().query(`
-      SELECT MaLichTrinh, MaTour, NgayThu, TieuDeNgay, NoiDungChiTiet, BuaAn
-      FROM dbo.LICH_TRINH_DETAIL
-      ORDER BY MaTour ASC, NgayThu ASC
-    `);
-
-    const tours = toursRes.recordset;
-    const scheds = schedRes.recordset;
-    const itins = itinRes.recordset;
-
-    console.log(`[SQL SERVER SYNC] Loaded ${tours.length} tours, ${scheds.length} schedules, ${itins.length} itineraries from SQL Server`);
-
-    // Sync users early (non-destructive: only insert missing accounts from SQL Server)
-    try {
-      const nowUserSync = new Date().toISOString();
-      const usersRes = await p.request().query(`
-        SELECT MaNguoiDung, HoTen, Email, SoDienThoai, MatKhau, VaiTro, TrangThai, NgayTao
-        FROM dbo.NGUOIDUNG
-        WHERE Email IS NOT NULL AND MatKhau LIKE 'scrypt$%'
-        ORDER BY MaNguoiDung ASC
-      `);
-      for (const u of usersRes.recordset) {
-        const email = String(u.Email || '').trim().toLowerCase();
-        const phone = String(u.SoDienThoai || '').trim();
-        if (!email || !phone) continue;
-        const role = /admin|quan\s*tri/i.test(String(u.VaiTro || '')) ? 'ADMIN' : 'CUSTOMER';
-        const created = u.NgayTao ? new Date(u.NgayTao).toISOString() : nowUserSync;
-        sqliteDb.prepare(`
-          INSERT OR IGNORE INTO users (id, full_name, email, phone, password_hash, role, active, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          'SS-USR-' + u.MaNguoiDung,
-          String(u.HoTen || 'Khách Hàng').trim(),
-          email,
-          phone,
-          String(u.MatKhau),
-          role,
-          u.TrangThai === false || u.TrangThai === 0 ? 0 : 1,
-          created,
-          nowUserSync
-        );
-      }
-    } catch (uErr) {
-      console.warn('[SQL SERVER SYNC] User sync warning:', uErr.message);
-    }
-
-    // Lấy vết cập nhật chi phí gốc và chi tiết lịch trình mới nhất từ dbo.AUDITLOG
-    let tourDetailsAudit = new Map();
-    try {
-      const auditRes = await p.request().query(`
-        SELECT DuLieuMoi FROM dbo.AUDITLOG
-        WHERE HanhDong IN ('ADMIN_REPLACE_TOUR_DETAILS', 'ADMIN_CREATE_TOUR', 'ADMIN_UPDATE_TOUR')
-        ORDER BY MaLog ASC
-      `);
-      for (const row of auditRes.recordset) {
-        try {
-          const d = JSON.parse(row.DuLieuMoi);
-          if (d && (d.maTour || d.tourId)) {
-            if (d.tourId) tourDetailsAudit.set(String(d.tourId).toUpperCase(), d);
-            if (d.maTour) tourDetailsAudit.set(String(d.maTour), d);
-          }
-        } catch (_) { }
-      }
-    } catch (aErr) {
-      console.warn('[SQL SERVER SYNC] Không thể đọc AuditLog:', aErr.message);
-    }
-
-    function parseNoiDungChiTiet(content) {
-      const str = String(content || '');
-      const morningMatch = str.match(/BUỔI SÁNG\s*([\s\S]*?)(?=BUỔI CHIỀU|BUỔI TỐI|$)/i);
-      const afternoonMatch = str.match(/BUỔI CHIỀU\s*([\s\S]*?)(?=BUỔI TỐI|$)/i);
-      const eveningMatch = str.match(/BUỔI TỐI\s*([\s\S]*?)$/i);
-      if (morningMatch || afternoonMatch || eveningMatch) {
-        return {
-          morning: morningMatch ? morningMatch[1].trim() : '',
-          afternoon: afternoonMatch ? afternoonMatch[1].trim() : '',
-          evening: eveningMatch ? eveningMatch[1].trim() : ''
-        };
-      }
-      return {
-        morning: str,
-        afternoon: '',
-        evening: ''
-      };
-    }
-
-    // Map itineraries by MaTour với cấu trúc morning/afternoon/evening
-    const itinMap = new Map();
-    for (const it of itins) {
-      if (!itinMap.has(it.MaTour)) itinMap.set(it.MaTour, []);
-      const parsedDesc = parseNoiDungChiTiet(it.NoiDungChiTiet);
-      itinMap.get(it.MaTour).push({
-        day: it.NgayThu,
-        day_number: it.NgayThu,
-        title: it.TieuDeNgay,
-        description: it.NoiDungChiTiet,
-        morning: parsedDesc.morning,
-        afternoon: parsedDesc.afternoon,
-        evening: parsedDesc.evening,
-        meals: it.BuaAn
-      });
-    }
-
-    const now = new Date().toISOString();
-    const regionMap = { 1: 'north', 2: 'central', 3: 'south', 4: 'north' };
-
-    // Reverse mapping chuẩn 1-to-1 canonical cho 16 tour của Delta Travel
-    const codeMap = {
-      1: 'DL-HL01',
-      2: 'DL-DN02',
-      3: 'DL-PQ03',
-      4: 'DL-SP05',
-      7: 'DL-DL04',
-      9: 'DL-MT06',
-      10: 'DL-NB07',
-      11: 'DL-HG08',
-      12: 'DL-CB09',
-      13: 'DL-MC10',
-      14: 'DL-HU11',
-      15: 'DL-NT12',
-      16: 'DL-QN13',
-      17: 'DL-PY14',
-      18: 'DL-TN15',
-      19: 'DL-CD16'
-    };
-
-    for (const t of tours) {
-      // Bỏ qua các tour thử nghiệm tự sinh hoặc tên test để giữ đúng 17 tour chuẩn
-      if (t.TenTour && (
-        t.TenTour.startsWith("Tour Đồng Bộ") ||
-        t.TenTour.startsWith("Tour Node.js") ||
-        t.TenTour.startsWith("Tour Hết Hạn")
-      )) {
-        continue;
-      }
-
-      let tourId = codeMap[t.MaTour];
-      if (!tourId) {
-        const auditData = tourDetailsAudit.get(String(t.MaTour));
-        if (auditData && auditData.tourId) tourId = auditData.tourId;
-      }
-      if (!tourId) tourId = String(t.MaTour);
-      dynamicTourMap.set(String(tourId).toUpperCase(), t.MaTour);
-
-      const auditData = tourDetailsAudit.get(String(tourId).toUpperCase()) || tourDetailsAudit.get(String(t.MaTour));
-      const region = regionMap[t.MaDanhMuc] || 'north';
-      const duration = t.LichTrinhTongQuan ? t.LichTrinhTongQuan.split('|')[0].trim() : '3N2Đ';
-      const price = Number(t.GiaKhuyenNghi) || 0;
-
-      // Bảo toàn Tổng chi phí gốc nội bộ: ưu tiên lấy từ AuditLog hoặc SQLite hiện có
-      let originalPrice = Number(auditData?.original_price ?? auditData?.originalPrice ?? 0);
-      if (!originalPrice || originalPrice <= 0) {
-        const existingTour = sqliteDb.prepare("SELECT original_price FROM tours WHERE id = ?").get(tourId);
-        if (existingTour && existingTour.original_price > 0) {
-          originalPrice = Number(existingTour.original_price);
-        } else {
-          originalPrice = Math.round(price * 1.15);
-        }
-      }
-
-      const imagesJson = JSON.stringify([t.HinhAnhDaiDien || 'assets/images/halong.png']);
-      // Ưu tiên lịch trình chi tiết: nếu AUDITLOG hoặc SQLite hiện tại đã có, bảo toàn bản chi tiết
-      let tourItin = itinMap.get(t.MaTour) || [];
-      if (Array.isArray(auditData?.itinerary) && auditData.itinerary.length > 0) {
-        tourItin = auditData.itinerary;
-      } else {
-        const existingTour = sqliteDb.prepare("SELECT itinerary_json FROM tours WHERE id = ?").get(tourId);
-        if (existingTour && existingTour.itinerary_json && existingTour.itinerary_json !== '[]') {
-          try {
-            const parsed = JSON.parse(existingTour.itinerary_json);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              const hasRichItin = parsed.some(d => d.morning || d.afternoon || d.evening);
-              if (hasRichItin || tourItin.length === 0) {
-                tourItin = parsed;
-              }
-            }
-          } catch (_) { }
-        }
-      }
-      const normalizedItinList = normalizeItineraryDays(tourItin);
-      const itineraryJson = JSON.stringify(normalizedItinList.length > 0 ? normalizedItinList : tourItin);
-      const activeFlag = t.TrangThai ? 1 : 0;
-
-      sqliteDb.prepare(`
-        INSERT INTO tours (id, slug, title, region, duration, price, original_price, image, departure, transport, flash_sale, description, itinerary_json, active, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Hà Nội / TP.HCM', 'Xe VIP', 0, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          title = excluded.title,
-          price = excluded.price,
-          original_price = excluded.original_price,
-          image = excluded.image,
-          description = excluded.description,
-          itinerary_json = excluded.itinerary_json,
-          active = excluded.active,
-          updated_at = excluded.updated_at
-      `).run(tourId, 'tour-' + tourId.toLowerCase(), t.TenTour, region, duration, price, originalPrice, imagesJson, t.MoTaChiTiet || '', itineraryJson, activeFlag, now);
-
-      // Phục hồi chi tiết khoản chi nội bộ (tour_cost_items) vào SQLite
-      if (Array.isArray(auditData?.cost_items) && auditData.cost_items.length > 0) {
-        try {
-          sqliteDb.prepare("DELETE FROM tour_cost_items WHERE tour_id = ?").run(tourId);
-          const insertCost = sqliteDb.prepare(`
-            INSERT INTO tour_cost_items (id, tour_id, category, name, notes, amount_per_person)
-            VALUES (?, ?, ?, ?, ?, ?)
-          `);
-          for (const ci of auditData.cost_items) {
-            insertCost.run(crypto.randomUUID(), tourId, ci.category || 'other', ci.name || 'Khoản chi', ci.notes || '', Number(ci.amount_per_person) || 0);
-          }
-        } catch (_) { }
-      }
-
-      // Phục hồi các buổi lịch trình vào bảng itinerary_items của SQLite
-      if (normalizedItinList.length > 0) {
-        try {
-          sqliteDb.prepare("DELETE FROM itinerary_items WHERE tour_id = ?").run(tourId);
-          const insertItin = sqliteDb.prepare(`
-            INSERT INTO itinerary_items (id, tour_id, day_number, sequence, category, title, description, location, start_time)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `);
-          for (const d of normalizedItinList) {
-            const dNum = Number(d.day_number || d.day || 1);
-            insertItin.run(crypto.randomUUID(), tourId, dNum, 1, 'transport', `${d.title || `Ngày ${dNum}`} - Buổi sáng`, d.morning || 'Khởi hành theo lịch trình', '', null);
-            insertItin.run(crypto.randomUUID(), tourId, dNum, 2, 'activity', `${d.title || `Ngày ${dNum}`} - Buổi chiều`, d.afternoon || 'Tham quan và trải nghiệm', '', null);
-            insertItin.run(crypto.randomUUID(), tourId, dNum, 3, 'meal', `${d.title || `Ngày ${dNum}`} - Buổi tối`, d.evening || 'Nghỉ ngơi hoặc tự do', '', null);
-          }
-        } catch (itinErr) {
-          console.error(`[SQL SERVER SYNC] Failed to sync itinerary_items for tour ${tourId}:`, itinErr.message);
-        }
-      }
-    }
-
-    // Sync schedules
-    for (const s of scheds) {
-      let tourCode = codeMap[s.MaTour];
-      if (!tourCode) {
-        const auditData = tourDetailsAudit.get(String(s.MaTour));
-        if (auditData && auditData.tourId) tourCode = auditData.tourId;
-      }
-      if (!tourCode) tourCode = String(s.MaTour);
-      const schedId = 'SCHED-' + s.MaChuyen;
-      const depAt = s.NgayKhoiHanh ? new Date(s.NgayKhoiHanh).toISOString() : now;
-      const total = Number(s.SoChoToiDa) || 25;
-      const reserved = Number(s.SoChoDaDat) || 0;
-      const active = s.TrangThaiChuyen === 'Mở bán' ? 1 : 0;
-
-      sqliteDb.prepare(`
-        INSERT INTO schedules (id, tour_id, departure_at, total_seats, reserved_seats, active)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          tour_id = excluded.tour_id,
-          departure_at = excluded.departure_at,
-          total_seats = excluded.total_seats,
-          reserved_seats = excluded.reserved_seats,
-          active = excluded.active
-      `).run(schedId, tourCode, depAt, total, reserved, active);
-    }
-
-    console.log(`[SQL SERVER SYNC] Complete! Cached ${tours.length} tours and ${scheds.length} schedules in SQLite.`);
-    return { success: true, count: tours.length };
-  } catch (err) {
-    console.error('[SQL SERVER SYNC] Error:', err.message);
-    return { success: false, error: err.message };
-  }
-}
-
-async function findUserByIdentifier(ident) {
-  const p = await getPool();
-  if (!p || !ident) return null;
-  try {
-    const clean = String(ident).trim().toLowerCase();
-    const prefix = clean.includes('@') ? clean : (clean + '@%');
-    const req = p.request();
-    req.input('clean', mssql.VarChar(100), clean);
-    req.input('raw', mssql.VarChar(50), String(ident).trim());
-    req.input('prefix', mssql.VarChar(105), prefix);
-    const res = await req.query(`
-      SELECT TOP 1 MaNguoiDung, HoTen, Email, SoDienThoai, MatKhau, VaiTro, TrangThai, NgayTao
-      FROM dbo.NGUOIDUNG
-      WHERE LOWER(Email) = @clean OR SoDienThoai = @raw OR LOWER(Email) LIKE @prefix
-      ORDER BY MaNguoiDung DESC
-    `);
-    return res.recordset[0] || null;
-  } catch (err) {
-    console.warn('[SQL SERVER] findUserByIdentifier error:', err.message);
-    return null;
+    await replaceTourImages(tx, maTour, cleanImages);
+    await tx.commit();
+  } catch (error) {
+    await tx.rollback().catch(() => {});
+    throw error;
   }
 }
 
 module.exports = {
   getPool,
   setPool,
-  isConfigured,
+  closePool,
   getLastError,
   resolveMaTour,
   resolveMaChuyen,
@@ -1944,6 +1646,8 @@ module.exports = {
   deleteSchedule,
   createBooking,
   cancelBooking,
+  createRefundRequest,
+  approveRefund,
   recordPayment,
   createReview,
   getReviews,
@@ -1952,8 +1656,5 @@ module.exports = {
   updateArticle,
   deleteArticle,
   getCategories,
-  syncTourImages,
-  syncUser,
-  findUserByIdentifier,
-  syncAllFromSqlServer
+  syncTourImages
 };

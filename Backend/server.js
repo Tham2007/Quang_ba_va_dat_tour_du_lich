@@ -9,15 +9,13 @@ const fs = require("fs");
 const cookieParser = require("cookie-parser");
 const cors = require("cors");
 
-const { PORT, HOST, FRONTEND_DIR, THREE_D_DIR, SQL_SERVER_CONFIG } = require("./config/env");
-const { db } = require("./database/sqlite");
+const { PORT, HOST, FRONTEND_DIR, THREE_D_DIR } = require("./config/env");
 const {
   sqlServerService,
-  getRawPool,
   setSqlServerTestConnection,
-  useSqlServerVouchers,
   initDirectSqlServer,
-  syncSqlServerCatalogToLocalDb
+  getSqlServerPool,
+  validateSqlServerSchema
 } = require("./database/sqlserver");
 const { setMailTransportForTest } = require("./utils/mailer");
 const { createAuthRouter } = require("./modules/auth/auth.routes");
@@ -53,50 +51,29 @@ app.use((req, res, next) => {
   next();
 });
 
-// 1. Health check & Read-only SQL Server guards
-app.get("/api/v1/health/ready", (req, res) => {
-  if (process.env.THAM_SQLSERVER_CATALOG_API_URL) {
-    return res.json({
+// 1. SQL Server is the only persistent store; health checks never report a local fallback.
+app.get("/api/v1/health/ready", async (req, res) => {
+  try {
+    const pool = await getSqlServerPool();
+    if (!pool) throw new Error(sqlServerService.getLastError() || "SQL Server is unavailable.");
+    await validateSqlServerSchema(pool);
+    const result = await pool.request().query("SELECT COUNT_BIG(*) AS tours FROM dbo.TOUR");
+    res.json({
       status: "ok",
-      db: "SQL Server (read-only)",
-      catalogMode: "sqlserver_read_only",
-      sqlServerConnected: useSqlServerVouchers(),
-      voucherDatabase: useSqlServerVouchers() ? "SQL Server" : "disabled"
+      db: "SQL Server",
+      sqlServerConnected: true,
+      writesDatabase: "SQL Server",
+      tours: Number(result.recordset[0]?.tours || 0),
+      catalogMode: "sqlserver"
+    });
+  } catch (error) {
+    res.status(503).json({
+      status: "error",
+      db: "SQL Server",
+      sqlServerConnected: false,
+      detail: error.message
     });
   }
-
-  const row = db.prepare("SELECT COUNT(*) AS c FROM tours").get();
-  const ssReady = useSqlServerVouchers();
-  res.json({
-    status: "ok",
-    db: ssReady ? "SQL Server (vouchers) + SQLite" : "SQLite demo (local booking writes)",
-    sqlServerDiagnosticConnection: Boolean(getRawPool()),
-    sqlServerConnected: ssReady,
-    sqlServerConfigured: Boolean(SQL_SERVER_CONFIG.password),
-    sqlServerLastError: sqlServerService?.getLastError?.() || null,
-    voucherDatabase: ssReady ? "SQL Server" : "SQLite demo",
-    writesDatabase: ssReady ? "SQL Server (vouchers) + SQLite" : "SQLite demo",
-    tours: row.c,
-    catalogMode: "sqlite"
-  });
-});
-
-app.use("/api/v1/admin", (req, res, next) => {
-  if (process.env.THAM_SQLSERVER_CATALOG_API_URL && process.env.THAM_SQLSERVER_SYNC_ADMIN !== "1") {
-    return res.status(503).json({
-      detail: "Chế độ danh mục SQL Server chỉ đọc chưa kết nối API quản trị."
-    });
-  }
-  next();
-});
-
-app.use("/api/v1/bookings", (req, res, next) => {
-  if (process.env.THAM_SQLSERVER_CATALOG_API_URL) {
-    return res.status(503).json({
-      detail: "Chế độ danh mục SQL Server chỉ đọc chưa hỗ trợ đặt tour."
-    });
-  }
-  next();
 });
 
 // 2. Đăng ký các mô-đun nghiệp vụ Backend
@@ -179,19 +156,20 @@ const server = app.listen(PORT, HOST, () => {
   startAutoTunnel(port).catch(() => { });
 
   initDirectSqlServer().catch(err => {
-    console.warn("[SQL SERVER] Background initialization failed:", err.name);
+    console.error("[SQL SERVER] Startup connection failed; database-backed APIs will remain unavailable:", err.message);
   });
-
-  if (process.env.THAM_SQLSERVER_CATALOG_API_URL) {
-    syncSqlServerCatalogToLocalDb().catch(err => {
-      console.error("[SQLSERVER SYNC] Startup error:", err.message);
-    });
-  }
 });
 
 function cleanupAndExit() {
   cleanupTunnel();
-  server.close(() => process.exit(0));
+  server.close(async () => {
+    try {
+      await sqlServerService.closePool();
+    } catch (error) {
+      console.error("[SQL SERVER] Failed to close connection pool during shutdown:", error.message);
+    }
+    process.exit(0);
+  });
 }
 process.on("SIGINT", cleanupAndExit);
 process.on("SIGTERM", cleanupAndExit);
@@ -221,4 +199,4 @@ server.on("error", (err) => {
   process.exit(1);
 });
 
-module.exports = { app, server, db, setSqlServerTestConnection, setMailTransportForTest };
+module.exports = { app, server, setSqlServerTestConnection, setMailTransportForTest };

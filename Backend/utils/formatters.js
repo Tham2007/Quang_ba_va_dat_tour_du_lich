@@ -1,8 +1,7 @@
 const path = require("path");
 const fs = require("fs");
-const crypto = require("node:crypto");
 const { FRONTEND_DIR } = require("../config/env");
-const { db } = require("../database/sqlite");
+const repository = require("../database/sqlserver_repository");
 const { iso } = require("./crypto");
 
 function deleteOldTourUploads(tourId, exceptRelativePath = null) {
@@ -82,55 +81,40 @@ function publicSchedule(s) {
   };
 }
 
-function tourDepartureStatus(tourId) {
-  try {
-    const allSchedules = db.prepare(`
-      SELECT id, departure_at, total_seats, reserved_seats, active
-      FROM schedules
-      WHERE tour_id = ? AND active = 1
-      ORDER BY departure_at ASC
-    `).all(tourId);
-
-    if (allSchedules.length === 0) {
-      return { isExpired: false, isSoldOut: false, availableSeats: 20, nextDeparture: null, hasSchedules: false };
-    }
-
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const futureSchedules = allSchedules.filter(s => String(s.departure_at || "") >= todayStr);
-
-    if (futureSchedules.length === 0) {
-      return { isExpired: true, isSoldOut: false, availableSeats: 0, nextDeparture: null, hasSchedules: true };
-    }
-
-    const nextSched = futureSchedules[0];
-    const avail = Math.max(0, Number(nextSched.total_seats) - Number(nextSched.reserved_seats || 0));
-    return {
-      isExpired: false,
-      isSoldOut: avail <= 0,
-      availableSeats: avail,
-      nextDeparture: nextSched.departure_at,
-      hasSchedules: true
-    };
-  } catch (_) {
-    return { isExpired: false, isSoldOut: false, availableSeats: 20, nextDeparture: null, hasSchedules: false };
+async function tourDepartureStatus(tourId, preloadedSchedules = null) {
+  const allSchedules = preloadedSchedules ?? await repository.listSchedules(tourId, true);
+  if (allSchedules.length === 0) {
+    return { isExpired: false, isSoldOut: false, availableSeats: 0, nextDeparture: null, hasSchedules: false };
   }
+  const todayStr = new Date().toISOString();
+  const futureSchedules = allSchedules.filter(s => new Date(s.departure_at) >= new Date(todayStr));
+  if (futureSchedules.length === 0) {
+    return { isExpired: true, isSoldOut: false, availableSeats: 0, nextDeparture: null, hasSchedules: true };
+  }
+  const nextSched = futureSchedules[0];
+  const avail = Math.max(0, Number(nextSched.total_seats) - Number(nextSched.reserved_seats || 0));
+  return {
+    isExpired: false,
+    isSoldOut: avail <= 0,
+    availableSeats: avail,
+    nextDeparture: nextSched.departure_at,
+    hasSchedules: true
+  };
 }
 
-function tourAvailableSeats(tourId) {
-  return tourDepartureStatus(tourId).availableSeats;
+async function tourAvailableSeats(tourId) {
+  const id = typeof tourId === "object" && tourId !== null ? tourId.id : tourId;
+  const schedules = typeof tourId === "object" && tourId !== null
+    ? tourId.preloaded_schedules ?? null
+    : null;
+  return (await tourDepartureStatus(id, schedules)).availableSeats;
 }
 
-function tourSchedules(tourId) {
-  try {
-    const rows = db.prepare(`
-      SELECT * FROM schedules
-      WHERE tour_id = ? AND active = 1 AND departure_at >= date('now')
-      ORDER BY departure_at ASC
-    `).all(tourId);
-    return rows.map(publicSchedule);
-  } catch (_) {
-    return [];
-  }
+async function tourSchedules(tourId, preloadedSchedules = null) {
+  const rows = preloadedSchedules ?? await repository.listSchedules(tourId, true);
+  return rows
+    .filter(row => new Date(row.departure_at) >= new Date())
+    .map(publicSchedule);
 }
 
 function safeJsonStringArray(raw) {
@@ -150,51 +134,42 @@ function safeJsonStringArray(raw) {
   return [];
 }
 
-function buildDayItineraryFromItems(tourId) {
-  try {
-    const items = db.prepare(`
-      SELECT day_number, sequence, category, title, description, location, start_time
-      FROM itinerary_items WHERE tour_id = ? ORDER BY day_number, sequence
-    `).all(tourId);
-    if (!items.length) return [];
-    const days = new Map();
-    for (const item of items) {
-      const dayNum = Number(item.day_number);
-      const cleanTitle = String(item.title || "")
-        .replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "")
-        .trim();
-      if (!days.has(dayNum)) {
-        days.set(dayNum, {
-          day: dayNum,
-          title: cleanTitle || `Lịch trình ngày ${dayNum}`,
-          morning: "",
-          afternoon: "",
-          evening: "",
-          morningCategory: "transport",
-          afternoonCategory: "activity",
-          eveningCategory: "meal"
-        });
-      }
-      const dayObj = days.get(dayNum);
-      if (cleanTitle && dayObj.title.startsWith("Lịch trình ngày ")) {
-        dayObj.title = cleanTitle;
-      }
-      const slot = ["morning", "afternoon", "evening"][Number(item.sequence) - 1];
-      const text = item.description || item.title || "";
-      if (slot) {
-        dayObj[slot] = text;
-        dayObj[`${slot}Category`] = item.category || dayObj[`${slot}Category`];
-      } else {
-        dayObj.evening = [dayObj.evening, text].filter(Boolean).join("\n");
-      }
+async function buildDayItineraryFromItems(tourId, preloadedItems = null) {
+  const items = preloadedItems ?? await repository.listItinerary(tourId);
+  if (!items.length) return [];
+  const days = new Map();
+  for (const item of items) {
+    const dayNum = Number(item.day_number);
+    const cleanTitle = String(item.title || "")
+      .replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "")
+      .trim();
+    if (!days.has(dayNum)) {
+      days.set(dayNum, {
+        day: dayNum,
+        title: cleanTitle || `Lịch trình ngày ${dayNum}`,
+        morning: "",
+        afternoon: "",
+        evening: "",
+        morningCategory: "transport",
+        afternoonCategory: "activity",
+        eveningCategory: "meal"
+      });
     }
-    return Array.from(days.values());
-  } catch (_) {
-    return [];
+    const dayObj = days.get(dayNum);
+    if (cleanTitle && dayObj.title.startsWith("Lịch trình ngày ")) dayObj.title = cleanTitle;
+    const slot = ["morning", "afternoon", "evening"][Number(item.sequence) - 1];
+    const text = item.description || item.title || "";
+    if (slot) {
+      dayObj[slot] = text;
+      dayObj[`${slot}Category`] = item.category || dayObj[`${slot}Category`];
+    } else {
+      dayObj.evening = [dayObj.evening, text].filter(Boolean).join("\n");
+    }
   }
+  return Array.from(days.values());
 }
 
-function publicTour(t) {
+async function publicTour(t) {
   const images = tourImages(t.image);
   let itinerary = [];
   if (t.itinerary_json) {
@@ -204,13 +179,13 @@ function publicTour(t) {
       itinerary = [];
     }
   }
-  const structuredItinerary = buildDayItineraryFromItems(t.id);
+  const structuredItinerary = await buildDayItineraryFromItems(t.id, t.preloaded_itinerary ?? null);
   if (structuredItinerary.length > 0) {
     itinerary = structuredItinerary;
   }
   const description = t.description || "";
   const highlights = description.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const depStatus = tourDepartureStatus(t.id);
+  const depStatus = await tourDepartureStatus(t.id, t.preloaded_schedules ?? null);
   return {
     id: t.id,
     slug: t.slug,
@@ -236,26 +211,25 @@ function publicTour(t) {
     isSoldOut: depStatus.isSoldOut,
     departureStatus: depStatus.isExpired ? "EXPIRED" : (depStatus.isSoldOut ? "SOLD_OUT" : "AVAILABLE"),
     availableSeats: depStatus.availableSeats,
-    schedules: tourSchedules(t.id),
+    schedules: await tourSchedules(t.id, t.preloaded_schedules ?? null),
     updatedAt: iso(t.updated_at)
   };
 }
 
-function adminTourDetails(tour) {
-  const costItems = db.prepare(`
-    SELECT id, category, name, notes, amount_per_person
-    FROM tour_cost_items WHERE tour_id = ? ORDER BY category, name
-  `).all(tour.id).map(item => ({
+async function adminTourDetails(tour) {
+  const { costItems: savedCostItems, itinerary: savedItinerary } = await repository.getTourDetails(
+    tour.id,
+    tour.preloaded_itinerary ?? null
+  );
+  const formattedTour = await publicTour(tour);
+  const costItems = savedCostItems.map(item => ({
     id: item.id,
     category: item.category,
     name: item.name,
     notes: item.notes,
     amountPerPerson: Number(item.amount_per_person)
   }));
-  const itinerary = db.prepare(`
-    SELECT day_number, sequence, category, title, description, location, start_time
-    FROM itinerary_items WHERE tour_id = ? ORDER BY day_number, sequence
-  `).all(tour.id).map(item => ({
+  const itinerary = savedItinerary.map(item => ({
     dayNumber: Number(item.day_number),
     sequence: Number(item.sequence),
     category: item.category,
@@ -267,7 +241,7 @@ function adminTourDetails(tour) {
   const baseCost = costItems.reduce((sum, item) => sum + item.amountPerPerson, 0);
 
   return {
-    tour: { ...publicTour(tour), active: Boolean(tour.active) },
+    tour: { ...formattedTour, active: Boolean(tour.active) },
     baseCost,
     grossMarginPerPerson: Number(tour.price) - baseCost,
     costItems,
@@ -276,12 +250,6 @@ function adminTourDetails(tour) {
 }
 
 function userDict(u) {
-  let totalBookings = 0;
-  try {
-    const row = db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE user_id = ?").get(u.id);
-    if (row && typeof row.c === "number") totalBookings = row.c;
-  } catch (_) { }
-
   return {
     id: u.id,
     fullName: u.full_name,
@@ -290,19 +258,13 @@ function userDict(u) {
     role: u.role,
     avatar: u.avatar || null,
     createdAt: u.created_at || null,
-    totalBookings,
+    totalBookings: Number(u.total_bookings || 0),
     active: Boolean(u.active)
   };
 }
 
 function bookingDict(b) {
-  let tourId = b.tour_id || null;
-  if (!tourId && b.schedule_id) {
-    try {
-      const sched = db.prepare("SELECT tour_id FROM schedules WHERE id = ?").get(b.schedule_id);
-      if (sched) tourId = sched.tour_id;
-    } catch (_) { }
-  }
+  const tourId = b.tour_id || null;
   const totalPrice = Number(b.total_price) || 0;
   const discountAmount = Number(b.discount_amount || 0);
   const subtotalPrice = Number(b.subtotal_price) > 0 ? Number(b.subtotal_price) : Math.round(totalPrice / 1.1 + discountAmount);
@@ -368,16 +330,9 @@ function parseEndTimestamp(raw) {
 }
 
 function audit(actorId, eventType, subjectId, details = {}) {
-  try {
-    const aId = actorId !== undefined && actorId !== null ? String(actorId) : "SYSTEM";
-    const sId = subjectId !== undefined && subjectId !== null && String(subjectId).trim() ? String(subjectId) : aId;
-    db.prepare(`
-      INSERT INTO audit_events (id, actor_id, event_type, subject_id, details, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(crypto.randomUUID(), aId, eventType, sId, JSON.stringify(details), new Date().toISOString());
-  } catch (err) {
-    console.error("Audit error:", err);
-  }
+  return repository.writeAudit(actorId, eventType, subjectId, details).catch(err => {
+    console.error("SQL Server audit write failed:", err.message);
+  });
 }
 
 function calculateTotals(unitPrice, adults, children = 0, infants = 0) {
