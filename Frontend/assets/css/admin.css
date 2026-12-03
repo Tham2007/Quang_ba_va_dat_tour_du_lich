@@ -573,6 +573,7 @@ body.admin-body {
 
 .admin-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 12.5px;

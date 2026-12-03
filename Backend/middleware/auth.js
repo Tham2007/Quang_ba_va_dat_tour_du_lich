@@ -84,8 +84,8 @@ function requireAuthOrGuest(req, res, next) {
 
 function requireAdmin(req, res, next) {
   requireAuth(req, res, () => {
-    if (req.user.role !== "ADMIN") {
-      return res.status(403).json({ detail: "Chỉ quản trị viên được phép." });
+    if (req.user.role !== "ADMIN" && req.user.role !== "OPERATIONS") {
+      return res.status(403).json({ detail: "Chỉ quản trị viên hoặc điều hành viên được phép." });
     }
     next();
   });

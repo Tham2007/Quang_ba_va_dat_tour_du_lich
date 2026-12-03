@@ -56,6 +56,8 @@ const AdminState = {
   auditActionFilter: "all"
 };
 
+let adminRefreshPromise = null;
+
 // =============================================================================
 // II. KHỞI TẠO ỨNG DỤNG KHI DOM SẴN SÀNG
 // =============================================================================
@@ -423,6 +425,18 @@ function rebuildAdminPayments() {
 }
 
 async function refreshAdminData() {
+  if (adminRefreshPromise) return adminRefreshPromise;
+
+  adminRefreshPromise = refreshAdminDataInternal();
+  try {
+    await adminRefreshPromise;
+  } finally {
+    adminRefreshPromise = null;
+  }
+  return true;
+}
+
+async function refreshAdminDataInternal() {
   AdminState.tours = (typeof getToursData === "function") ? getToursData() : [];
   AdminState.schedules = (typeof getSchedulesData === "function") ? getSchedulesData() : [];
   AdminState.vouchers = (typeof getVouchersData === "function") ? getVouchersData() : [];
@@ -522,8 +536,12 @@ async function refreshAdminData() {
             });
             if (serverTours.length > 0) {
               AdminState.tours = serverTours;
-              if (typeof saveToursData === "function") saveToursData(serverTours);
-              if (typeof renderCurrentTab === "function") renderCurrentTab();
+              // Cập nhật cache mà không phát lại sự kiện delta_tours_updated.
+              // Phát lại sự kiện tại đây sẽ tạo vòng tải/render liên tục.
+              try {
+                localStorage.setItem("delta_tours_v3", JSON.stringify(serverTours));
+                if (typeof syncInMemoryTours === "function") syncInMemoryTours(serverTours);
+              } catch (_) {}
             }
           }
         }).catch(error => {
@@ -624,10 +642,11 @@ function initRealtimeStorageEvents() {
   });
 
   window.addEventListener("delta_tours_updated", () => {
-    refreshAdminData();
-    if (AdminState.currentTab === "dashboard" || AdminState.currentTab === "tours") {
-      renderCurrentTab();
-    }
+    refreshAdminData().then(() => {
+      if (AdminState.currentTab === "dashboard" || AdminState.currentTab === "tours") {
+        renderCurrentTab();
+      }
+    });
   });
 
   window.addEventListener("delta_schedules_updated", () => {
@@ -1335,7 +1354,7 @@ function renderTabTours(container) {
               ` : filteredTours.map(t => `
                 <tr>
                   <td>
-                    <img src="${t.image || 'assets/images/halong.png'}" alt="${t.title}" style="width: 54px; height: 38px; object-fit: cover; border-radius: 8px;">
+                    <img src="${t.image || 'assets/images/halong.png'}" alt="${t.title}" onerror="this.onerror=null; this.src='assets/images/halong.png';" style="width: 54px; height: 38px; object-fit: cover; border-radius: 8px;">
                   </td>
                   <td>
                     <div class="fw-bold text-dark text-truncate" style="max-width: 260px;" title="${t.title}">${t.title}</div>
@@ -1662,7 +1681,11 @@ function openTourModal(tourId = null, initialTab = "basic") {
       if (result.data.tour?.badge && badgeInput) {
         badgeInput.value = result.data.tour.badge;
       }
-    }).catch(error => showAdminToast(error.message, "error"));
+    }).catch(error => {
+      if (!error?.message?.includes("aborted")) {
+        console.warn("Không thể tải chi tiết tour:", error);
+      }
+    });
   }
 
   const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
@@ -2152,7 +2175,7 @@ async function handleSaveTourSubmit(e) {
       if (!catalogUpdate.success) {
         if (catalogUpdate.error && (catalogUpdate.error.includes("đăng nhập") || catalogUpdate.error.includes("hết hạn") || catalogUpdate.error.includes("quản trị"))) {
           showAdminReauthPrompt("Phiên làm việc quản trị đã hết hạn. Vui lòng xác thực lại mật khẩu Admin để hoàn tất lưu tour:", async () => {
-            await saveTourForm(event);
+            await handleSaveTourSubmit(event);
           });
           return;
         }
@@ -2188,7 +2211,7 @@ async function handleSaveTourSubmit(e) {
       if (!created.success) {
         if (created.error && (created.error.includes("đăng nhập") || created.error.includes("hết hạn") || created.error.includes("quản trị"))) {
           showAdminReauthPrompt("Phiên làm việc quản trị đã hết hạn. Vui lòng xác thực lại mật khẩu Admin để hoàn tất tạo tour:", async () => {
-            await saveTourForm(event);
+            await handleSaveTourSubmit(event);
           });
           return;
         }
@@ -2209,7 +2232,7 @@ async function handleSaveTourSubmit(e) {
     if (!savedDetails.success) {
       if (savedDetails.error && (savedDetails.error.includes("đăng nhập") || savedDetails.error.includes("hết hạn") || savedDetails.error.includes("quản trị"))) {
         showAdminReauthPrompt("Phiên làm việc quản trị đã hết hạn. Vui lòng xác thực lại mật khẩu Admin để hoàn tất lưu giá và lịch trình:", async () => {
-          await saveTourForm(event);
+          await handleSaveTourSubmit(event);
         });
         return;
       }
