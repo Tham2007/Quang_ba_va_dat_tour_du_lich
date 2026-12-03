@@ -2713,10 +2713,10 @@
               </div>
 
               <div class="auth-form-group">
-                <label for="registerPassword">Mật khẩu (tối thiểu 6 ký tự) <span class="text-danger">*</span></label>
+                <label for="registerPassword">Mật khẩu (tối thiểu 12 ký tự) <span class="text-danger">*</span></label>
                 <div class="auth-input-wrapper">
                   <i class="bi bi-shield-lock-fill input-icon"></i>
-                  <input type="password" class="form-control" id="registerPassword" placeholder="Nhập mật khẩu an toàn..." required>
+                  <input type="password" class="form-control" id="registerPassword" placeholder="Nhập mật khẩu an toàn..." minlength="12" maxlength="128" required>
                   <button type="button" class="btn-toggle-pass" onclick="togglePasswordVisibility('registerPassword', this)" title="Ẩn/hiện mật khẩu">
                     <i class="bi bi-eye-fill"></i>
                   </button>

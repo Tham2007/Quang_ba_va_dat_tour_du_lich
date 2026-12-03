@@ -22,8 +22,8 @@ function createAuthRouter() {
     if (typeof phone !== "string" || !/^0[35789]\d{8}$/.test(phone)) {
       return res.status(422).json({ detail: "Số điện thoại Việt Nam không hợp lệ." });
     }
-    if (typeof password !== "string" || password.length < 6) {
-      return res.status(422).json({ detail: "Mật khẩu tối thiểu 6 ký tự." });
+    if (typeof password !== "string" || password.length < 12 || password.length > 128) {
+      return res.status(422).json({ detail: "Mật khẩu phải có từ 12 đến 128 ký tự." });
     }
 
     const cleanEmail = email.trim().toLowerCase();

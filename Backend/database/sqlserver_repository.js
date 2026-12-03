@@ -159,10 +159,12 @@ function bookingFromRow(row) {
 }
 
 async function findUserByIdentifier(identifier) {
-  const clean = String(identifier || "").trim().toLowerCase();
+  const rawIdentifier = String(identifier || "").trim();
+  const clean = rawIdentifier.toLowerCase();
+  const phoneIdentifier = /^0[35789]\d{8}$/.test(rawIdentifier) ? rawIdentifier : "";
   const req = (await getPool()).request();
   req.input("email", mssql.VarChar(100), clean);
-  req.input("phone", mssql.VarChar(20), String(identifier || "").trim());
+  req.input("phone", mssql.VarChar(15), phoneIdentifier);
   const result = await req.query(`
     SELECT TOP (1) u.MaNguoiDung, u.HoTen, u.Email, u.SoDienThoai, u.MatKhau, u.VaiTro,
                   u.TrangThai, u.Avatar, u.NgayTao,

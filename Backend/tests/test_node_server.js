@@ -10,6 +10,7 @@ const root = path.resolve(__dirname, "..");
 const repository = require("../database/sqlserver_repository");
 const sqlServerService = require("../database/sqlserver_sync_service");
 const { validateSqlServerSchema } = require("../database/sqlserver");
+const { createAuthRouter } = require("../modules/auth/auth.routes");
 const voucherService = require("../modules/voucher/voucher.service");
 const { SQL_SERVER_CONFIG } = require("../config/env");
 
@@ -111,6 +112,66 @@ async function runTests() {
   assert.match(statements[0], /ItineraryRows/);
   passed++;
   console.log("[PASS] Tour catalog preloads schedules and itinerary in one SQL round-trip");
+
+  const identifierInputs = [];
+  sqlServerService.setPool({
+    connected: true,
+    request: () => {
+      const inputs = {};
+      return {
+        input(name, _type, value) {
+          inputs[name] = value;
+          return this;
+        },
+        query: async () => {
+          identifierInputs.push(inputs);
+          return { recordset: [] };
+        }
+      };
+    }
+  });
+  try {
+    await repository.findUserByIdentifier("Phamtham312007@gmail.com");
+    await repository.findUserByIdentifier("0989895987");
+  } finally {
+    sqlServerService.setPool(null);
+  }
+  assert.deepEqual(identifierInputs.map(({ email, phone }) => [email, phone]), [
+    ["phamtham312007@gmail.com", ""],
+    ["0989895987", "0989895987"]
+  ]);
+  passed++;
+  console.log("[PASS] User lookup keeps long email values out of the phone parameter");
+
+  const authRouter = createAuthRouter();
+  const registerHandler = authRouter.stack.find(layer =>
+    layer.route?.path === "/api/v1/auth/register"
+  )?.route.stack[0].handle;
+  assert.equal(typeof registerHandler, "function");
+  for (const password of ["12345678901", "x".repeat(129)]) {
+    let response;
+    await registerHandler({
+      body: {
+        full_name: "Test User",
+        email: "test@example.com",
+        phone: "0989895987",
+        password
+      }
+    }, {
+      status(code) {
+        response = { status: code };
+        return this;
+      },
+      json(body) {
+        response.body = body;
+        return this;
+      }
+    });
+    assert.equal(response.status, 422);
+    assert.match(response.body.detail, /12 đến 128/);
+  }
+  passed++;
+  console.log("[PASS] Registration enforces the 12-to-128-character password range");
 
   check("SQL Server pool has bounded Render-friendly limits", () => {
     assert.equal(SQL_SERVER_CONFIG.pool.max, 5);
