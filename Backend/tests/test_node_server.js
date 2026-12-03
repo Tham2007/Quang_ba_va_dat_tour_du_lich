@@ -112,8 +112,68 @@ async function runTests() {
   assert.equal(statements.length, 1);
   assert.match(statements[0], /ScheduleRows/);
   assert.match(statements[0], /ItineraryRows/);
+  assert.doesNotMatch(statements[0], /\bt\.TourCode\b|\bt\.Slug\b|\bh\.ThuTu\b|\bThuTu\b/);
+  assert.match(statements[0], /ROW_NUMBER\(\) OVER/);
   passed++;
-  console.log("[PASS] Tour catalog preloads schedules and itinerary in one SQL round-trip");
+  console.log("[PASS] Tour catalog preloads legacy SQL Server schedules and itinerary in one round-trip");
+
+  const detailQueries = [];
+  sqlServerService.setPool({
+    connected: true,
+    request: () => ({
+      input() {
+        return this;
+      },
+      query: async query => {
+        detailQueries.push(query);
+        if (/SELECT MaTour FROM dbo\.TOUR WHERE MaTour = @mt/i.test(query)) {
+          return { recordset: [{ MaTour: 12 }] };
+        }
+        if (/FROM dbo\.TOUR AS t/i.test(query)) {
+          return {
+            recordset: [{
+              MaTour: 12,
+              MaDanhMuc: 1,
+              TenTour: "Tour Cao Bằng",
+              LichTrinhTongQuan: "3N2Đ | Hà Nội | Xe du lịch đời mới",
+              MoTaChiTiet: "Mô tả tour",
+              GiaKhuyenNghi: 4890000,
+              HinhAnhDaiDien: "tour-caobang.jpg",
+              TrangThai: true,
+              ImageRows: JSON.stringify([{ url: "tour-caobang.jpg" }]),
+              ScheduleRows: JSON.stringify([{
+                MaChuyen: 20, MaTour: 12, NgayKhoiHanh: "2030-01-01",
+                SoChoToiDa: 25, SoChoDaDat: 4, TrangThaiChuyen: "Mở bán"
+              }]),
+              ItineraryRows: JSON.stringify([{
+                day_number: 1, sequence: 1, title: "Ngày 1", description: "Lịch trình"
+              }])
+            }]
+          };
+        }
+        throw new Error(`Unexpected SQL in legacy tour detail test: ${query}`);
+      }
+    })
+  });
+  let legacyTour;
+  try {
+    legacyTour = await repository.getTourById("DL-CB09", true, {
+      includeSchedules: true,
+      includeItinerary: true
+    });
+  } finally {
+    sqlServerService.setPool(null);
+  }
+  const detailSql = detailQueries.find(query => /FROM dbo\.TOUR AS t/i.test(query));
+  assert.equal(legacyTour.id, "DL-CB09");
+  assert.equal(legacyTour.departure, "Hà Nội");
+  assert.equal(legacyTour.transport, "Xe du lịch đời mới");
+  assert.equal(legacyTour.preloaded_schedules.length, 1);
+  assert.equal(legacyTour.preloaded_itinerary.length, 1);
+  assert.doesNotMatch(detailSql, /\bt\.(TourCode|Slug|Region|Duration|Departure|Transport|ItineraryJson|OriginalPrice|FlashSale|Badge|InclusionsJson|ExclusionsJson|TermsJson|UpdatedAt)\b|\bh\.ThuTu\b|\bThuTu\b/);
+  assert.match(detailSql, /ROW_NUMBER\(\) OVER/);
+  passed++;
+  console.log("[PASS] Tour detail resolves legacy IDs and reads persisted itinerary rows");
 
   const identifierInputs = [];
   const userQueries = [];

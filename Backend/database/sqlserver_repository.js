@@ -8,10 +8,8 @@ const TOUR_CODES = new Map([
   [16, "DL-QN13"], [17, "DL-PY14"], [18, "DL-TN15"], [19, "DL-CD16"]
 ]);
 const TOUR_COLUMNS = `
-  t.MaTour, t.TourCode, t.Slug, t.TenTour, t.Region, t.Duration, t.Departure,
-  t.Transport, t.LichTrinhTongQuan, t.MoTaChiTiet, t.ItineraryJson,
-  t.GiaKhuyenNghi, t.OriginalPrice, t.HinhAnhDaiDien, t.FlashSale, t.Badge,
-  t.InclusionsJson, t.ExclusionsJson, t.TermsJson, t.TrangThai, t.UpdatedAt
+  t.MaTour, t.MaDanhMuc, t.TenTour, t.LichTrinhTongQuan, t.MoTaChiTiet,
+  t.GiaKhuyenNghi, t.HinhAnhDaiDien, t.TrangThai
 `;
 const BOOKING_COLUMNS = `
   b.MaDatTour, b.BookingId, b.Reference, b.MaKhachHang, b.MaChuyen,
@@ -62,6 +60,7 @@ function tourFromRow(row) {
   const id = mapTourId(row.MaTour, row.TourCode);
   const images = Array.isArray(row.Images) ? row.Images : [];
   const primaryImage = row.HinhAnhDaiDien || images[0] || "";
+  const summary = String(row.LichTrinhTongQuan || "").split("|").map(part => part.trim());
   const itinerary = row.ItineraryJson || "[]";
   const tour = {
     id,
@@ -69,9 +68,9 @@ function tourFromRow(row) {
     slug: row.Slug || `tour-${id.toLowerCase()}`,
     title: row.TenTour,
     region: row.Region || "north",
-    duration: row.Duration || (row.LichTrinhTongQuan || "3N2Đ").split("|")[0].trim(),
-    departure: row.Departure || "Hà Nội / TP.HCM",
-    transport: row.Transport || "Xe du lịch",
+    duration: row.Duration || summary[0] || "3N2Đ",
+    departure: row.Departure || summary[1] || "Hà Nội / TP.HCM",
+    transport: row.Transport || summary[2] || "Xe du lịch",
     image: JSON.stringify(images.length ? images : [primaryImage].filter(Boolean)),
     description: row.MoTaChiTiet || "",
     itinerary_json: itinerary,
@@ -237,7 +236,7 @@ async function getTourById(tourId, activeOnly = false, { includeSchedules = fals
   const relatedColumns = [];
   if (includeSchedules) {
     relatedColumns.push(`(
-      SELECT c.MaChuyen, c.MaTour, t.TourCode, c.NgayKhoiHanh, c.SoChoToiDa,
+      SELECT c.MaChuyen, c.MaTour, c.NgayKhoiHanh, c.SoChoToiDa,
              c.SoChoDaDat, c.TrangThaiChuyen
       FROM dbo.CHUYENKHOIHANH AS c
       WHERE c.MaTour = t.MaTour AND c.TrangThaiChuyen = N'Mở bán'
@@ -247,12 +246,14 @@ async function getTourById(tourId, activeOnly = false, { includeSchedules = fals
   }
   if (includeItinerary) {
     relatedColumns.push(`(
-      SELECT NgayThu AS day_number, ThuTu AS sequence, N'activity' AS category,
+      SELECT NgayThu AS day_number,
+             ROW_NUMBER() OVER (PARTITION BY MaTour, NgayThu ORDER BY MaLichTrinh) AS sequence,
+             N'activity' AS category,
              TieuDeNgay AS title, NoiDungChiTiet AS description,
              CAST(N'' AS NVARCHAR(180)) AS location, CAST(NULL AS TIME) AS start_time
       FROM dbo.LICH_TRINH_DETAIL
       WHERE MaTour = t.MaTour
-      ORDER BY NgayThu, ThuTu, MaLichTrinh
+      ORDER BY NgayThu, MaLichTrinh
       FOR JSON PATH
     ) AS ItineraryRows`);
   }
@@ -261,7 +262,7 @@ async function getTourById(tourId, activeOnly = false, { includeSchedules = fals
       SELECT h.DuongDanAnh AS url
       FROM dbo.HINHANH_TOUR AS h
       WHERE h.MaTour = t.MaTour
-      ORDER BY h.ThuTu, h.MaHinhAnh
+      ORDER BY h.MaHinhAnh
       FOR JSON PATH
     ) AS ImageRows${relatedColumns.length ? `, ${relatedColumns.join(", ")}` : ""}
     FROM dbo.TOUR AS t
@@ -278,7 +279,7 @@ async function listTours({ activeOnly = false, includeSchedules = false, include
   const relatedColumns = [];
   if (includeSchedules) {
     relatedColumns.push(`(
-      SELECT c.MaChuyen, c.MaTour, t.TourCode, c.NgayKhoiHanh, c.SoChoToiDa,
+      SELECT c.MaChuyen, c.MaTour, c.NgayKhoiHanh, c.SoChoToiDa,
              c.SoChoDaDat, c.TrangThaiChuyen
       FROM dbo.CHUYENKHOIHANH AS c
       WHERE c.MaTour = t.MaTour AND c.TrangThaiChuyen = N'Mở bán'
@@ -288,12 +289,14 @@ async function listTours({ activeOnly = false, includeSchedules = false, include
   }
   if (includeItinerary) {
     relatedColumns.push(`(
-      SELECT NgayThu AS day_number, ThuTu AS sequence, N'activity' AS category,
+      SELECT NgayThu AS day_number,
+             ROW_NUMBER() OVER (PARTITION BY MaTour, NgayThu ORDER BY MaLichTrinh) AS sequence,
+             N'activity' AS category,
              TieuDeNgay AS title, NoiDungChiTiet AS description,
              CAST(N'' AS NVARCHAR(180)) AS location, CAST(NULL AS TIME) AS start_time
       FROM dbo.LICH_TRINH_DETAIL
       WHERE MaTour = t.MaTour
-      ORDER BY NgayThu, ThuTu, MaLichTrinh
+      ORDER BY NgayThu, MaLichTrinh
       FOR JSON PATH
     ) AS ItineraryRows`);
   }
@@ -302,7 +305,7 @@ async function listTours({ activeOnly = false, includeSchedules = false, include
       SELECT h.DuongDanAnh AS url
       FROM dbo.HINHANH_TOUR AS h
       WHERE h.MaTour = t.MaTour
-      ORDER BY h.ThuTu, h.MaHinhAnh
+      ORDER BY h.MaHinhAnh
       FOR JSON PATH
     ) AS ImageRows${relatedColumns.length ? `, ${relatedColumns.join(", ")}` : ""}
     FROM dbo.TOUR AS t
@@ -322,7 +325,7 @@ async function getScheduleById(scheduleId, activeOnly = false) {
   const req = pool.request();
   req.input("id", mssql.Int, maChuyen);
   const result = await req.query(`
-    SELECT c.MaChuyen, c.MaTour, t.TourCode, c.NgayKhoiHanh,
+    SELECT c.MaChuyen, c.MaTour, c.NgayKhoiHanh,
            c.GiaThucTe, c.SoChoToiDa, c.SoChoDaDat, c.TrangThaiChuyen
     FROM dbo.CHUYENKHOIHANH AS c JOIN dbo.TOUR AS t ON t.MaTour = c.MaTour
     WHERE c.MaChuyen = @id ${activeOnly ? "AND c.TrangThaiChuyen = N'Mở bán'" : ""}
@@ -342,7 +345,7 @@ async function listSchedules(tourId = null, activeOnly = false) {
   }
   if (activeOnly) where += " AND c.TrangThaiChuyen = N'Mở bán'";
   const result = await req.query(`
-    SELECT c.MaChuyen, c.MaTour, t.TourCode, c.NgayKhoiHanh,
+    SELECT c.MaChuyen, c.MaTour, c.NgayKhoiHanh,
            c.GiaThucTe, c.SoChoToiDa, c.SoChoDaDat, c.TrangThaiChuyen
     FROM dbo.CHUYENKHOIHANH AS c JOIN dbo.TOUR AS t ON t.MaTour = c.MaTour
     WHERE 1 = 1 ${where}
@@ -358,11 +361,13 @@ async function listItinerary(tourId) {
   const req = pool.request();
   req.input("id", mssql.Int, maTour);
   const result = await req.query(`
-    SELECT NgayThu AS day_number, ThuTu AS sequence, N'activity' AS category,
+    SELECT NgayThu AS day_number,
+           ROW_NUMBER() OVER (PARTITION BY MaTour, NgayThu ORDER BY MaLichTrinh) AS sequence,
+           N'activity' AS category,
            TieuDeNgay AS title, NoiDungChiTiet AS description,
            CAST(N'' AS NVARCHAR(180)) AS location, CAST(NULL AS TIME) AS start_time
     FROM dbo.LICH_TRINH_DETAIL
-    WHERE MaTour = @id ORDER BY NgayThu, ThuTu, MaLichTrinh
+    WHERE MaTour = @id ORDER BY NgayThu, MaLichTrinh
   `);
   return result.recordset;
 }
@@ -544,13 +549,13 @@ async function listFavorites(userId) {
   const req = (await getPool()).request();
   req.input("userId", mssql.Int, Number(userId));
   const result = await req.query(`
-    SELECT t.MaTour, t.TourCode
+    SELECT t.MaTour
     FROM dbo.TOUR_YEUTHICH AS f
     JOIN dbo.TOUR AS t ON t.MaTour = f.MaTour
     WHERE f.MaNguoiDung = @userId
     ORDER BY f.NgayLuu DESC
   `);
-  return result.recordset.map(row => mapTourId(row.MaTour, row.TourCode));
+  return result.recordset.map(row => mapTourId(row.MaTour));
 }
 
 async function setFavorite(userId, tourId, add) {

@@ -247,17 +247,7 @@ async function resolveMaTour(poolRef, tourId) {
     }
   }
 
-  const codeLookup = await poolRef.request()
-    .input('code', mssql.VarChar(40), strId)
-    .input('slug', mssql.VarChar(180), String(tourId).trim())
-    .query('SELECT TOP (1) MaTour FROM dbo.TOUR WHERE UPPER(TourCode) = @code OR Slug = @slug ORDER BY MaTour');
-  if (codeLookup.recordset.length > 0) {
-    const maTour = codeLookup.recordset[0].MaTour;
-    cacheResolution(dynamicTourMap, strId, maTour);
-    return maTour;
-  }
-
-  // Look up by matching title or known prefix
+  // Resolve catalog IDs stored in the legacy SQL Server schema.
   const mapping = {
     'DL-HL01': 1,
     'DL-DN02': 2,
@@ -286,6 +276,21 @@ async function resolveMaTour(poolRef, tourId) {
       cacheResolution(dynamicTourMap, strId, mapping[strId]);
       return mapping[strId];
     }
+  }
+
+  // Newer deployments may persist custom identifiers in TOUR columns.
+  try {
+    const codeLookup = await poolRef.request()
+      .input('code', mssql.VarChar(40), strId)
+      .input('slug', mssql.VarChar(180), String(tourId).trim())
+      .query('SELECT TOP (1) MaTour FROM dbo.TOUR WHERE UPPER(TourCode) = @code OR Slug = @slug ORDER BY MaTour');
+    if (codeLookup.recordset.length > 0) {
+      const maTour = codeLookup.recordset[0].MaTour;
+      cacheResolution(dynamicTourMap, strId, maTour);
+      return maTour;
+    }
+  } catch (error) {
+    if (error.number !== 207) throw error;
   }
 
   // Look up from dbo.AUDITLOG for dynamic/custom tours
