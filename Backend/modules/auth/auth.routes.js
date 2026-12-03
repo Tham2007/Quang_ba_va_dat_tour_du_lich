@@ -13,10 +13,15 @@ function createAuthRouter() {
 
   router.post("/api/v1/auth/register", async (req, res) => {
     const { full_name, email, phone, password } = req.body || {};
+    const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
     if (typeof full_name !== "string" || full_name.trim().length < 2) {
       return res.status(422).json({ detail: "Họ tên phải có ít nhất 2 ký tự." });
     }
-    if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (
+      cleanEmail.length < 5 ||
+      cleanEmail.length > 100 ||
+      !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(cleanEmail)
+    ) {
       return res.status(422).json({ detail: "Email không hợp lệ." });
     }
     if (typeof phone !== "string" || !/^0[35789]\d{8}$/.test(phone)) {
@@ -26,7 +31,6 @@ function createAuthRouter() {
       return res.status(422).json({ detail: "Mật khẩu phải có từ 12 đến 128 ký tự." });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
     const cleanPhone = phone.trim();
     const existing = await repository.findUserByIdentifier(cleanEmail)
       || await repository.getUserByPhone(cleanPhone);

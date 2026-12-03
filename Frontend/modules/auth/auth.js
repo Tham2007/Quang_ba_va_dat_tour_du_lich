@@ -340,7 +340,7 @@ async function handleRegisterSubmit(e) {
   const password = document.getElementById("registerPassword")?.value || "";
   const confirm = document.getElementById("registerConfirmPassword")?.value || "";
   if (name.length < 2) return showAuthError("registerNameError", "Vui lòng nhập họ tên đầy đủ.");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+  if (email.length < 5 || email.length > 100 || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email))
     return showAuthError("registerEmailError", "Email không hợp lệ.");
   if (!/^0[35789]\d{8}$/.test(phone))
     return showAuthError("registerPhoneError", "Số điện thoại Việt Nam phải gồm 10 chữ số.");

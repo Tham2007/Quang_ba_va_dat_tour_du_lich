@@ -1,5 +1,5 @@
 const { tokenHash, randomToken, signSessionToken, verifySessionToken } = require("../utils/crypto");
-const { DELTA_AUTH_SECRET_IS_CONFIGURED } = require("../config/env");
+const { DELTA_AUTH_SECRET_IS_PERSISTENT } = require("../config/env");
 const repository = require("../database/sqlserver_repository");
 
 let sessionTableUnavailable = false;
@@ -13,23 +13,17 @@ function isMissingSessionTable(error) {
 function markSessionTableUnavailable(error) {
   if (!sessionTableUnavailable) {
     console.warn(
-      "[AUTH] dbo.API_PHIENDANGNHAP is unavailable; using signed 7-day sessions until restart.",
+      "[AUTH] dbo.API_PHIENDANGNHAP is unavailable; using signed 7-day sessions. Configure a 32+ character DELTA_SESSION_SECRET to preserve sessions across restarts.",
       error.message
     );
+    if (!DELTA_AUTH_SECRET_IS_PERSISTENT) {
+      console.warn("[AUTH] No persistent session secret is configured; signed sessions will expire when this Backend process restarts.");
+    }
   }
   sessionTableUnavailable = true;
 }
 
-function requireConfiguredAuthSecret() {
-  if (!DELTA_AUTH_SECRET_IS_CONFIGURED) {
-    throw new Error(
-      "Stateless sessions require DELTA_SESSION_SECRET or SESSION_SECRET with at least 32 characters."
-    );
-  }
-}
-
 async function getStatelessSessionUser(sessionToken) {
-  requireConfiguredAuthSecret();
   const payload = verifySessionToken(sessionToken);
   if (
     !payload ||
@@ -126,9 +120,7 @@ async function createSession(res, user) {
     exp: expires.getTime()
   });
 
-  if (sessionTableUnavailable) {
-    requireConfiguredAuthSecret();
-  } else {
+  if (!sessionTableUnavailable) {
     try {
       await repository.saveSession({
         tokenHash: tokenHash(signedToken),
@@ -139,7 +131,6 @@ async function createSession(res, user) {
     } catch (error) {
       if (!isMissingSessionTable(error)) throw error;
       markSessionTableUnavailable(error);
-      requireConfiguredAuthSecret();
     }
   }
 

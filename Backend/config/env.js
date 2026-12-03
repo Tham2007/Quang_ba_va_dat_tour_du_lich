@@ -1,5 +1,6 @@
 const path = require("path");
 const fs = require("fs");
+const crypto = require("node:crypto");
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const BACKEND_DIR = path.resolve(__dirname, "..");
@@ -56,11 +57,11 @@ const SQL_SERVER_CONFIG = {
 };
 
 const configuredAuthSecret = process.env.DELTA_SESSION_SECRET || process.env.SESSION_SECRET;
-const DELTA_AUTH_SECRET =
-  configuredAuthSecret ||
-  "delta_jwt_hmac_secret_key_2026_durable";
-const DELTA_AUTH_SECRET_IS_CONFIGURED =
+const DELTA_AUTH_SECRET_IS_PERSISTENT =
   typeof configuredAuthSecret === "string" && configuredAuthSecret.length >= 32;
+const DELTA_AUTH_SECRET = DELTA_AUTH_SECRET_IS_PERSISTENT
+  ? configuredAuthSecret
+  : crypto.randomBytes(32).toString("base64url");
 
 module.exports = {
   ROOT_DIR,
@@ -71,5 +72,5 @@ module.exports = {
   HOST,
   SQL_SERVER_CONFIG,
   DELTA_AUTH_SECRET,
-  DELTA_AUTH_SECRET_IS_CONFIGURED
+  DELTA_AUTH_SECRET_IS_PERSISTENT
 };

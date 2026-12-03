@@ -43,7 +43,7 @@ Hai bảng bổ sung hỗ trợ chức năng mới:
 - `dbo.HOANTIEN`: sổ giao dịch hoàn tiền, liên kết yêu cầu, đơn đặt, thanh toán gốc và người xử lý.
 - `dbo.API_PHIENDANGNHAP`: lưu session/cookie và CSRF hash bền vững trong SQL Server khi bảng có sẵn.
 
-Nếu SQL Server chưa có `dbo.API_PHIENDANGNHAP`, Backend dùng session token HMAC ký số hạn 7 ngày; thông tin tài khoản vẫn được đọc từ SQL Server. Chế độ này yêu cầu `DELTA_SESSION_SECRET` hoặc `SESSION_SECRET` dài ít nhất 32 ký tự. Không có bảng session thì đăng xuất chỉ xóa cookie phía trình duyệt; token đã bị sao chép có thể còn hiệu lực đến khi hết hạn.
+Nếu SQL Server chưa có `dbo.API_PHIENDANGNHAP`, Backend dùng session token HMAC ký số hạn 7 ngày; thông tin tài khoản vẫn được đọc từ SQL Server. Nên cấu hình `DELTA_SESSION_SECRET` hoặc `SESSION_SECRET` dài ít nhất 32 ký tự để phiên còn hiệu lực qua lần khởi động lại. Nếu không cấu hình, Backend dùng secret ngẫu nhiên theo tiến trình và các phiên sẽ mất hiệu lực khi tiến trình khởi động lại. Không có bảng session thì đăng xuất chỉ xóa cookie phía trình duyệt; token đã bị sao chép có thể còn hiệu lực đến khi hết hạn.
 
 Voucher hiện tiếp tục được lưu thành bản ghi có cấu trúc trong `dbo.AUDITLOG` (`VOUCHER_DEF`, `VOUCHER_USE`) để tránh tạo thêm nguồn dữ liệu song song.
 
