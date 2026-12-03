@@ -167,7 +167,7 @@ async function findUserByIdentifier(identifier) {
   req.input("phone", mssql.VarChar(15), phoneIdentifier);
   const result = await req.query(`
     SELECT TOP (1) u.MaNguoiDung, u.HoTen, u.Email, u.SoDienThoai, u.MatKhau, u.VaiTro,
-                  u.TrangThai, u.Avatar, u.NgayTao,
+                  u.TrangThai, u.NgayTao,
                   (SELECT COUNT_BIG(*) FROM dbo.DATTOUR b WHERE b.MaKhachHang = u.MaNguoiDung) AS TotalBookings
     FROM dbo.NGUOIDUNG
     AS u
@@ -182,7 +182,7 @@ async function getUserById(id) {
   req.input("id", mssql.Int, Number(id));
   const result = await req.query(`
     SELECT u.MaNguoiDung, u.HoTen, u.Email, u.SoDienThoai, u.MatKhau, u.VaiTro,
-           u.TrangThai, u.Avatar, u.NgayTao,
+           u.TrangThai, u.NgayTao,
            (SELECT COUNT_BIG(*) FROM dbo.DATTOUR b WHERE b.MaKhachHang = u.MaNguoiDung) AS TotalBookings
     FROM dbo.NGUOIDUNG AS u WHERE u.MaNguoiDung = @id
   `);
@@ -213,7 +213,7 @@ async function getSessionUser(tokenHash) {
   req.input("token", mssql.VarChar(64), tokenHash);
   const result = await req.query(`
     SELECT s.TokenHash, s.CsrfHash, s.HetHan, u.MaNguoiDung, u.HoTen, u.Email,
-           u.SoDienThoai, u.MatKhau, u.VaiTro, u.TrangThai, u.Avatar, u.NgayTao
+           u.SoDienThoai, u.MatKhau, u.VaiTro, u.TrangThai, u.NgayTao
     FROM dbo.API_PHIENDANGNHAP AS s
     JOIN dbo.NGUOIDUNG AS u ON u.MaNguoiDung = s.MaNguoiDung
     WHERE s.TokenHash = @token AND s.HetHan > SYSUTCDATETIME() AND u.TrangThai = 1
@@ -495,19 +495,17 @@ async function updatePaymentEvidence(identifier, evidence) {
   return result.rowsAffected[0] > 0;
 }
 
-async function updateUser(userId, { fullName, phone, avatar, passwordHash, active } = {}) {
+async function updateUser(userId, { fullName, phone, passwordHash, active } = {}) {
   const req = (await getPool()).request();
   req.input("id", mssql.Int, Number(userId));
   req.input("name", mssql.NVarChar(100), fullName ?? null);
   req.input("phone", mssql.VarChar(15), phone ?? null);
-  req.input("avatar", mssql.NVarChar(500), avatar ?? null);
   req.input("password", mssql.VarChar(255), passwordHash ?? null);
   req.input("active", mssql.Bit, active == null ? null : Boolean(active));
   await req.query(`
     UPDATE dbo.NGUOIDUNG
     SET HoTen = COALESCE(@name, HoTen),
         SoDienThoai = COALESCE(@phone, SoDienThoai),
-        Avatar = CASE WHEN @avatar IS NULL THEN Avatar ELSE @avatar END,
         MatKhau = COALESCE(@password, MatKhau),
         TrangThai = COALESCE(@active, TrangThai)
     WHERE MaNguoiDung = @id
@@ -520,7 +518,7 @@ async function getUserByPhone(phone) {
   req.input("phone", mssql.VarChar(20), String(phone || "").trim());
   const result = await req.query(`
     SELECT TOP (1) u.MaNguoiDung, u.HoTen, u.Email, u.SoDienThoai, u.MatKhau, u.VaiTro,
-           u.TrangThai, u.Avatar, u.NgayTao,
+           u.TrangThai, u.NgayTao,
            (SELECT COUNT_BIG(*) FROM dbo.DATTOUR b WHERE b.MaKhachHang = u.MaNguoiDung) AS TotalBookings
     FROM dbo.NGUOIDUNG AS u WHERE u.SoDienThoai = @phone
   `);

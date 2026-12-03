@@ -114,6 +114,7 @@ async function runTests() {
   console.log("[PASS] Tour catalog preloads schedules and itinerary in one SQL round-trip");
 
   const identifierInputs = [];
+  const userQueries = [];
   sqlServerService.setPool({
     connected: true,
     request: () => {
@@ -123,8 +124,9 @@ async function runTests() {
           inputs[name] = value;
           return this;
         },
-        query: async () => {
+        query: async query => {
           identifierInputs.push(inputs);
+          userQueries.push(query);
           return { recordset: [] };
         }
       };
@@ -133,15 +135,22 @@ async function runTests() {
   try {
     await repository.findUserByIdentifier("Phamtham312007@gmail.com");
     await repository.findUserByIdentifier("0989895987");
+    await repository.getUserById(1);
+    await repository.getSessionUser("a".repeat(64));
+    await repository.getUserByPhone("0989895987");
+    await repository.updateUser(1, { fullName: "Test User", phone: "0989895987" });
   } finally {
     sqlServerService.setPool(null);
   }
-  assert.deepEqual(identifierInputs.map(({ email, phone }) => [email, phone]), [
+  assert.deepEqual(identifierInputs.slice(0, 2).map(({ email, phone }) => [email, phone]), [
     ["phamtham312007@gmail.com", ""],
     ["0989895987", "0989895987"]
   ]);
   passed++;
   console.log("[PASS] User lookup keeps long email values out of the phone parameter");
+  assert.ok(userQueries.every(query => !/\bu\.Avatar\b|\bAvatar\s*=/i.test(query)));
+  passed++;
+  console.log("[PASS] User persistence queries do not require the optional Avatar column");
 
   const authRouter = createAuthRouter();
   const registerHandler = authRouter.stack.find(layer =>

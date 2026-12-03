@@ -122,7 +122,7 @@ function createAuthRouter() {
   });
 
   router.patch("/api/v1/auth/profile", requireAuth, async (req, res) => {
-    const { full_name, phone, avatar } = req.body || {};
+    const { full_name, phone } = req.body || {};
     if (phone && !/^0[35789]\d{8}$/.test(phone)) {
       return res.status(422).json({ detail: "Số điện thoại không hợp lệ." });
     }
@@ -134,8 +134,7 @@ function createAuthRouter() {
     }
     const updated = await repository.updateUser(req.user.id, {
       fullName: full_name ? full_name.trim() : undefined,
-      phone: phone ? phone.trim() : undefined,
-      avatar: typeof avatar === "undefined" ? undefined : avatar
+      phone: phone ? phone.trim() : undefined
     });
     await audit(req.user.id, "PROFILE_UPDATED", req.user.id);
     res.json(userDict(updated));
