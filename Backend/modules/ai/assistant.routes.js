@@ -1,6 +1,6 @@
 const express = require("express");
 const https = require("https");
-const { db } = require("../../database/sqlite");
+const repository = require("../../database/sqlserver_repository");
 const { tourAvailableSeats, tourSchedules, publicTour } = require("../../utils/formatters");
 
 async function queryGroqChat(messages) {
@@ -211,8 +211,25 @@ function createAssistantRouter() {
       });
     }
 
+    const isGreeting = /^(chao|xin chao|hello|hi|hey|good morning|ban la ai|alo)\b/i.test(normMsg) && rawMsg.length < 30;
+    if (isGreeting) {
+      return res.json({
+        answer: isEn
+          ? "Welcome to Delta Travel! 👋 I am your dedicated AI Concierge. Please let me know your preferred destination, number of guests, or budget so I can recommend the most suitable tours for you."
+          : "Kính chào Quý khách! 👋 Tôi là Trợ lý AI Concierge của Delta Travel. Bạn đang muốn đi đâu, đi khoảng mấy người hoặc ngân sách tầm bao nhiêu để tôi gợi ý tour phù hợp nhất nhé?",
+        suggestedTours: [],
+        mode: "smart_concierge",
+        source: "Delta Travel Concierge"
+      });
+    }
+
     // 3. TRUY VẤN DỮ LIỆU TOUR THỰC TẾ & NHẬN DIỆN Ý ĐỊNH DU LỊCH
-    const allActiveTours = db.prepare("SELECT * FROM tours WHERE active = 1").all();
+    let allActiveTours;
+    try {
+      allActiveTours = await repository.listTours({ activeOnly: true, includeSchedules: true });
+    } catch (error) {
+      return res.status(503).json({ detail: "Không thể truy vấn danh mục tour trên SQL Server: " + error.message });
+    }
     let matchedTour = findTourInText(rawMsg, allActiveTours);
     const criteria = parseSearchCriteria(rawMsg);
 
@@ -230,18 +247,6 @@ function createAssistantRouter() {
           }
         }
       }
-    }
-
-    const isGreeting = /^(chao|xin chao|hello|hi|hey|good morning|ban la ai|alo)\b/i.test(normMsg) && rawMsg.length < 30;
-    if (isGreeting) {
-      return res.json({
-        answer: isEn
-          ? "Welcome to Delta Travel! 👋 I am your dedicated AI Concierge. Please let me know your preferred destination, number of guests, or budget so I can recommend the most suitable tours for you."
-          : "Kính chào Quý khách! 👋 Tôi là Trợ lý AI Concierge của Delta Travel. Bạn đang muốn đi đâu, đi khoảng mấy người hoặc ngân sách tầm bao nhiêu để tôi gợi ý tour phù hợp nhất nhé?",
-        suggestedTours: [],
-        mode: "smart_concierge",
-        source: "Delta Travel Concierge"
-      });
     }
 
     const hasTravelIntent = Boolean(
@@ -267,8 +272,8 @@ function createAssistantRouter() {
 
     // A. TRƯỜNG HỢP HỎI 1 TOUR CỤ THỂ HOẶC CÂU HỎI TIẾP NỐI
     if (matchedTour) {
-      const seats = tourAvailableSeats(matchedTour.id);
-      const schedules = tourSchedules(matchedTour.id);
+      const seats = await tourAvailableSeats(matchedTour);
+      const schedules = await tourSchedules(matchedTour.id, matchedTour.preloaded_schedules);
       const nextDep = schedules[0] ? new Date(schedules[0].departureAt).toLocaleDateString(isEn ? "en-US" : "vi-VN") : "Khởi hành hàng tuần";
       const priceFormatted = Number(matchedTour.price).toLocaleString("vi-VN") + " VND";
       const groupNote = criteria.guestCount
@@ -313,7 +318,7 @@ QUY TẮC BẮT BUỘC:
 
       return res.json({
         answer: cleanAssistantAnswer(answer),
-        suggestedTours: [publicTour(matchedTour)],
+        suggestedTours: [await publicTour(matchedTour)],
         mode: "smart_concierge",
         source: "Delta Travel Live Database"
       });
@@ -333,7 +338,11 @@ QUY TẮC BẮT BUỘC:
       if (minMatches.length > 0) filteredTours = minMatches;
     }
     if (criteria.guestCount) {
-      const seatMatches = filteredTours.filter(t => tourAvailableSeats(t.id) >= criteria.guestCount);
+      const availability = await Promise.all(filteredTours.map(async tour => ({
+        tour,
+        seats: await tourAvailableSeats(tour)
+      })));
+      const seatMatches = availability.filter(item => item.seats >= criteria.guestCount).map(item => item.tour);
       if (seatMatches.length > 0) filteredTours = seatMatches;
     }
 
@@ -346,9 +355,9 @@ QUY TẮC BẮT BUỘC:
       criteria.minBudget ? `Ngân sách từ: ${criteria.minBudget.toLocaleString("vi-VN")} VND/khách` : null
     ].filter(Boolean).join(" | ");
 
-    const catalogSummary = relevantTours.map(t =>
-      `- [${t.id}] ${t.title} | Giá: ${Number(t.price).toLocaleString("vi-VN")} đ | Thời gian: ${t.duration} | Chỗ còn: ${tourAvailableSeats(t.id)} chỗ`
-    ).join("\n");
+    const catalogSummary = (await Promise.all(relevantTours.map(async tour =>
+      `- [${tour.id}] ${tour.title} | Giá: ${Number(tour.price).toLocaleString("vi-VN")} đ | Thời gian: ${tour.duration} | Chỗ còn: ${await tourAvailableSeats(tour)} chỗ`
+    ))).join("\n");
 
     const generalSystemPrompt = `Bạn là Trợ lý AI Concierge của Delta Travel.
 ${criteriaSummary ? `NHU CẦU KHÁCH HÀNG: ${criteriaSummary}\n` : ""}DỮ LIỆU TOUR PHÙ HỢP:
@@ -375,7 +384,7 @@ QUY TẮC:
 
     res.json({
       answer: cleanAssistantAnswer(answer),
-      suggestedTours: relevantTours.map(publicTour),
+      suggestedTours: await Promise.all(relevantTours.map(publicTour)),
       mode: "smart_concierge",
       source: "Delta Travel Catalog"
     });

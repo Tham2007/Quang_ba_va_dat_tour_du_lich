@@ -1,7 +1,7 @@
-const { db } = require("../database/sqlite");
-const { tokenHash, randomToken, signSessionToken, verifySessionToken } = require("../utils/crypto");
+const { tokenHash, randomToken, signSessionToken } = require("../utils/crypto");
+const repository = require("../database/sqlserver_repository");
 
-function getSessionUser(req) {
+async function getSessionUser(req) {
   let sessionToken = req.cookies?.delta_session;
   if (!sessionToken && req.headers?.authorization) {
     sessionToken = req.headers.authorization.replace(/^Bearer\s+/i, "").trim();
@@ -11,44 +11,13 @@ function getSessionUser(req) {
   }
   if (!sessionToken) return null;
 
-  try {
-    const th = tokenHash(sessionToken);
-    const row = db.prepare(`
-      SELECT s.token_hash, s.csrf_hash, s.expires_at, u.*
-      FROM sessions s
-      JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ? AND s.expires_at > datetime('now') AND u.active = 1
-    `).get(th);
-    if (row) return row;
-  } catch (err) {
-    console.warn("[AUTH] Lỗi tra cứu session DB:", err.message);
-  }
-
-  const payload = verifySessionToken(sessionToken);
-  if (payload && payload.uid) {
-    try {
-      const user = db.prepare("SELECT * FROM users WHERE id = ? AND active = 1").get(payload.uid);
-      if (user) {
-        try {
-          const rawCsrf = randomToken();
-          const expDate = new Date(payload.exp || (Date.now() + 7 * 86400000));
-          db.prepare(`
-            INSERT OR REPLACE INTO sessions (token_hash, user_id, csrf_hash, expires_at, created_at)
-            VALUES (?, ?, ?, ?, ?)
-          `).run(tokenHash(sessionToken), user.id, tokenHash(rawCsrf), expDate.toISOString(), new Date().toISOString());
-        } catch (_) { }
-        return user;
-      }
-    } catch (err) {
-      console.warn("[AUTH] Lỗi nạp user từ signed token:", err.message);
-    }
-  }
-
+  const session = await repository.getSessionUser(tokenHash(sessionToken));
+  if (session) return session;
   return null;
 }
 
-function requireAuth(req, res, next) {
-  const sessionUser = getSessionUser(req);
+async function requireAuth(req, res, next) {
+  const sessionUser = await getSessionUser(req);
   if (!sessionUser) {
     const reqUrl = (req.originalUrl || req.url || req.path || "").toLowerCase();
     const isAdmin = reqUrl.includes("/admin");
@@ -78,12 +47,12 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function requireAuthOrGuest(req, res, next) {
+async function requireAuthOrGuest(req, res, next) {
   return requireAuth(req, res, next);
 }
 
-function requireAdmin(req, res, next) {
-  requireAuth(req, res, () => {
+async function requireAdmin(req, res, next) {
+  await requireAuth(req, res, () => {
     if (req.user.role !== "ADMIN") {
       return res.status(403).json({ detail: "Chỉ quản trị viên được phép." });
     }
@@ -91,7 +60,7 @@ function requireAdmin(req, res, next) {
   });
 }
 
-function createSession(res, user) {
+async function createSession(res, user) {
   const expires = new Date(Date.now() + 7 * 24 * 3600 * 1000);
   const rawCsrf = randomToken();
   const signedToken = signSessionToken({
@@ -101,14 +70,12 @@ function createSession(res, user) {
     exp: expires.getTime()
   });
 
-  try {
-    db.prepare(`
-      INSERT INTO sessions (token_hash, user_id, csrf_hash, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(tokenHash(signedToken), user.id, tokenHash(rawCsrf), expires.toISOString(), new Date().toISOString());
-  } catch (err) {
-    console.warn("[AUTH] Lỗi lưu session SQLite:", err.message);
-  }
+  await repository.saveSession({
+    tokenHash: tokenHash(signedToken),
+    userId: user.id,
+    csrfHash: tokenHash(rawCsrf),
+    expiresAt: expires
+  });
 
   res.cookie("delta_session", signedToken, {
     httpOnly: true,

@@ -10,11 +10,14 @@ Backend nằm hoàn toàn trong thư mục `Backend/`, chạy bằng **Node.js (
 Backend/
 ├── server.js                           # Entry point Express, middleware, mount router & static Frontend
 ├── config/
-│   └── env.js                          # Đọc .env, cấu hình PORT/HOST/DB_PATH/SQL_SERVER_CONFIG
+│   └── env.js                          # Đọc .env và cấu hình PORT/HOST/SQL_SERVER_CONFIG
 ├── database/
-│   ├── sqlite.js                       # Khởi tạo SQLite (11 bảng) & seed dữ liệu ban đầu
-│   ├── sqlserver.js                    # Pool kết nối trực tiếp SQL Server & sync fallback
-│   └── sqlserver_sync_service.js       # Đồng bộ hai chiều 12 bảng dbo.* với SQL Server
+│   ├── schema.sql                      # Schema/migration 16 bảng ERD + bảng hoàn tiền và session
+│   ├── queries.sql                     # Các view truy vấn SQL Server
+│   ├── programmability.sql             # Trigger và stored procedure nghiệp vụ
+│   ├── sqlserver.js                    # Pool kết nối SQL Server và kiểm tra schema
+│   ├── sqlserver_repository.js         # Repository đọc/ghi SQL Server
+│   └── sqlserver_sync_service.js       # Transaction nghiệp vụ SQL Server; không dùng DB đồng bộ
 ├── middleware/
 │   └── auth.js                         # Session, CSRF guard, requireAuth, requireAdmin
 ├── utils/
@@ -22,18 +25,18 @@ Backend/
 │   ├── formatters.js                   # DTO serializers, tính giá, upload ảnh, audit log
 │   └── mailer.js                       # Gửi email xác nhận đơn/thanh toán qua nodemailer
 ├── modules/
-│   ├── auth/auth.routes.js             # Đăng ký, đăng nhập (tự đồng bộ từ SQL Server), hồ sơ, favorites
+│   ├── auth/auth.routes.js             # Đăng ký, đăng nhập, hồ sơ, favorites qua SQL Server
 │   ├── tours/tours.routes.js           # Public tours, lịch khởi hành, lịch trình, danh mục, bài viết, đánh giá
 │   ├── booking/booking.routes.js       # Báo giá (/quote), đặt tour, xem đơn, gửi UNC (/pay), hủy đơn (/cancel)
 │   ├── voucher/
-│   │   ├── voucher.service.js          # Kiểm tra điều kiện & tính giảm giá voucher (SQLite + SQL Server)
+│   │   ├── voucher.service.js          # Kiểm tra điều kiện & tính giảm giá voucher trong SQL Server
 │   │   └── voucher.routes.js           # Public vouchers & Admin CRUD vouchers
-│   ├── payment/payment.routes.js       # SePay Webhook MBBank & Local Tunnel Relay
+│   ├── payment/payment.routes.js       # SePay Webhook MBBank và ghi nhận thanh toán SQL Server
 │   ├── admin/admin.routes.js           # Quản trị metrics, audit, tours, schedules, bookings, refunds, articles, SQL Server
 │   ├── ai/assistant.routes.js          # Trợ lý AI Concierge (Groq openai/gpt-oss-120b)
 │   └── tunnel/tunnel.service.js        # Cloudflare Tunnel / Localtunnel tự động khi chạy local
 └── tests/
-    └── test_node_server.js             # Bộ kiểm thử tích hợp API & SQL Server
+    └── test_node_server.js             # Kiểm thử schema, mapping và chế độ SQL Server-only
 ```
 
 ---

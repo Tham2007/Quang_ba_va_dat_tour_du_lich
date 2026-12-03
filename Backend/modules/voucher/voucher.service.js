@@ -1,5 +1,5 @@
-const { db } = require("../../database/sqlite");
-const { getRawPool, useSqlServerVouchers } = require("../../database/sqlserver");
+const mssql = require("mssql");
+const { getSqlServerPool } = require("../../database/sqlserver");
 const { iso } = require("../../utils/crypto");
 const { safeJsonStringArray, formatVndServer, parseEndTimestamp } = require("../../utils/formatters");
 
@@ -73,52 +73,6 @@ function calculateVoucherDiscount(voucher, subtotal) {
     discountAmount: discount,
     finalTotal: Math.max(0, safeSubtotal - discount)
   };
-}
-
-function countPriorCustomerBookings({ userId, customerEmail, customerPhone }) {
-  const clauses = [];
-  const params = [];
-  if (userId) {
-    clauses.push("user_id = ?");
-    params.push(userId);
-  }
-  if (customerEmail) {
-    clauses.push("LOWER(customer_email) = LOWER(?)");
-    params.push(customerEmail.trim());
-  }
-  if (customerPhone && customerPhone.trim() && customerPhone.trim() !== "0900000000") {
-    clauses.push("customer_phone = ?");
-    params.push(customerPhone.trim());
-  }
-  if (clauses.length === 0) return 0;
-  const row = db.prepare(`
-    SELECT COUNT(*) AS c FROM bookings
-    WHERE status != 'CANCELLED' AND (${clauses.join(" OR ")})
-  `).get(...params);
-  return Number(row?.c || 0);
-}
-
-function countUserVoucherRedemptions({ voucherId, userId, customerEmail, customerPhone }) {
-  const clauses = [];
-  const params = [voucherId];
-  if (userId) {
-    clauses.push("user_id = ?");
-    params.push(userId);
-  }
-  if (customerEmail) {
-    clauses.push("LOWER(customer_email) = LOWER(?)");
-    params.push(customerEmail.trim());
-  }
-  if (customerPhone && customerPhone.trim() && customerPhone.trim() !== "0900000000") {
-    clauses.push("customer_phone = ?");
-    params.push(customerPhone.trim());
-  }
-  if (clauses.length === 0) return 0;
-  const row = db.prepare(`
-    SELECT COUNT(*) AS c FROM voucher_redemptions
-    WHERE voucher_id = ? AND status = 'ACTIVE' AND (${clauses.join(" OR ")})
-  `).get(...params);
-  return Number(row?.c || 0);
 }
 
 function evaluateVoucherRules(v, { normCode, tour, subtotal, sessionUser, priorCustomerCount = 0, userRedemptionsCount = 0 }) {
@@ -199,45 +153,6 @@ function evaluateVoucherRules(v, { normCode, tour, subtotal, sessionUser, priorC
   };
 }
 
-function validateVoucherForOrder({ code, tour, subtotal, sessionUser = null, resolvedUserId = null, customerEmail = "", customerPhone = "" }) {
-  const normCode = String(code || "").trim().toUpperCase();
-  if (!normCode) {
-    return { ok: false, status: 422, errorCode: "EMPTY_CODE", detail: "Vui lòng nhập mã ưu đãi." };
-  }
-
-  const v = db.prepare("SELECT * FROM vouchers WHERE UPPER(code) = ?").get(normCode);
-  const effectiveUserId = sessionUser?.id || resolvedUserId || null;
-  const effectiveEmail = customerEmail || sessionUser?.email || "";
-  const effectivePhone = customerPhone || sessionUser?.phone || "";
-  const priorCustomerCount = v && v.target_audience === "new_customer"
-    ? countPriorCustomerBookings({ userId: effectiveUserId, customerEmail: effectiveEmail, customerPhone: effectivePhone })
-    : 0;
-  const userRedemptionsCount = v && Number(v.per_user_limit || 0) > 0 && (effectiveUserId || effectiveEmail || effectivePhone)
-    ? countUserVoucherRedemptions({ voucherId: v.id, userId: effectiveUserId, customerEmail: effectiveEmail, customerPhone: effectivePhone })
-    : 0;
-
-  return evaluateVoucherRules(v, {
-    normCode,
-    tour,
-    subtotal,
-    sessionUser,
-    priorCustomerCount,
-    userRedemptionsCount
-  });
-}
-
-function releaseBookingVoucherRedemption(bookingId) {
-  const activeRedemption = db.prepare(`
-    SELECT id, voucher_id FROM voucher_redemptions
-    WHERE booking_id = ? AND status = 'ACTIVE'
-  `).get(bookingId);
-  if (activeRedemption) {
-    db.prepare("UPDATE voucher_redemptions SET status = 'RELEASED' WHERE id = ?").run(activeRedemption.id);
-    db.prepare("UPDATE vouchers SET used_count = MAX(0, used_count - 1), updated_at = ? WHERE id = ?")
-      .run(new Date().toISOString(), activeRedemption.voucher_id);
-  }
-}
-
 function mapSqlServerVoucherRow(r) {
   if (!r) return null;
   let data = {};
@@ -299,13 +214,15 @@ function buildSqlServerVoucherJson(d, existing = null) {
   };
 }
 
-function ssNewRequest(txOrPool) {
-  return txOrPool.request();
+async function ssNewRequest(txOrPool = null) {
+  const target = txOrPool || await getSqlServerPool();
+  if (!target) throw new Error("SQL Server is unavailable.");
+  return target.request();
 }
 
 async function ssListActiveVouchers() {
-  const pool = getRawPool();
-  const res = await ssNewRequest(pool).query(`
+  const req = await ssNewRequest();
+  const res = await req.query(`
     SELECT MaLog, DuLieuCu, DuLieuMoi, ThoiGian
     FROM dbo.AUDITLOG
     WHERE HanhDong = N'VOUCHER_DEF'
@@ -315,7 +232,7 @@ async function ssListActiveVouchers() {
 }
 
 async function ssGetVoucherByIdOrCode(idOrCode, tx = null, lockForUpdate = false) {
-  const req = ssNewRequest(tx || getRawPool());
+  const req = await ssNewRequest(tx);
   const raw = String(idOrCode || "").trim();
   const numericId = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : -1;
   req.input("numericId", numericId);
@@ -332,7 +249,7 @@ async function ssGetVoucherByIdOrCode(idOrCode, tx = null, lockForUpdate = false
 }
 
 async function ssListVoucherUses(normCode = null, tx = null) {
-  const req = ssNewRequest(tx || getRawPool());
+  const req = await ssNewRequest(tx);
   let where = "WHERE HanhDong = N'VOUCHER_USE'";
   if (normCode) {
     req.input("normCode", normCode.toUpperCase());
@@ -376,11 +293,21 @@ async function ssValidateVoucherForOrder({ code, tour, subtotal, sessionUser = n
 
   let priorCustomerCount = 0;
   if (v && v.target_audience === "new_customer") {
-    priorCustomerCount = countPriorCustomerBookings({
-      userId: effectiveUserId,
-      customerEmail: effectiveEmail,
-      customerPhone: effectivePhone
-    });
+    const priorReq = await ssNewRequest(tx);
+    priorReq.input("userId", mssql.Int, effectiveUserId ? Number(effectiveUserId) : null);
+    priorReq.input("email", mssql.VarChar(254), effectiveEmail || null);
+    priorReq.input("phone", mssql.VarChar(20), effectivePhone && effectivePhone !== "0900000000" ? effectivePhone : null);
+    const priorRes = await priorReq.query(`
+      SELECT COUNT_BIG(*) AS Total
+      FROM dbo.DATTOUR
+      WHERE TrangThaiDat <> N'Đã hủy'
+        AND (
+          (@userId IS NOT NULL AND MaKhachHang = @userId)
+          OR (@email IS NOT NULL AND LOWER(CustomerEmail) = LOWER(@email))
+          OR (@phone IS NOT NULL AND CustomerPhone = @phone)
+        )
+    `);
+    priorCustomerCount = Number(priorRes.recordset[0]?.Total || 0);
     if (priorCustomerCount === 0 && (effectiveUserId || effectiveEmail || effectivePhone)) {
       const allUses = await ssListVoucherUses(null, tx);
       const ssActiveMatch = allUses.some(u =>
@@ -417,7 +344,8 @@ async function ssValidateVoucherForOrder({ code, tour, subtotal, sessionUser = n
 }
 
 async function ssBuildAllAdminVouchersWithStats() {
-  const vouchersRes = await ssNewRequest(getRawPool()).query(`
+  const voucherReq = await ssNewRequest();
+  const vouchersRes = await voucherReq.query(`
     SELECT MaLog, DuLieuCu, DuLieuMoi, ThoiGian
     FROM dbo.AUDITLOG
     WHERE HanhDong = N'VOUCHER_DEF'
@@ -426,11 +354,31 @@ async function ssBuildAllAdminVouchersWithStats() {
   const allUses = await ssListVoucherUses(null);
 
   const extIds = [...new Set(allUses.map(u => u.bookingExternalId).filter(Boolean))];
-  const localBookingsMap = new Map();
+  const bookingMap = new Map();
   if (extIds.length > 0) {
-    const placeholders = extIds.map(() => "?").join(",");
-    const bRows = db.prepare(`SELECT id, reference, customer_name, status, total_price FROM bookings WHERE id IN (${placeholders})`).all(...extIds);
-    for (const br of bRows) localBookingsMap.set(br.id, br);
+    const req = await ssNewRequest();
+    const placeholders = extIds.map((id, index) => {
+      const name = `booking${index}`;
+      req.input(name, mssql.NVarChar(100), String(id));
+      return `@${name}`;
+    }).join(",");
+    const bookings = await req.query(`
+      SELECT BookingId, Reference, CustomerName, CustomerEmail, TongTien,
+             TrangThaiDat, TrangThaiThanhToan
+      FROM dbo.DATTOUR WHERE BookingId IN (${placeholders})
+    `);
+    for (const row of bookings.recordset || []) {
+      const status = row.TrangThaiDat === "Đã hủy" ? "CANCELLED"
+        : row.TrangThaiDat === "Đã hoàn thành" ? "COMPLETED"
+          : row.TrangThaiThanhToan === "Đã thanh toán" ? "PAID" : "PENDING_PAYMENT";
+      bookingMap.set(String(row.BookingId), {
+        reference: row.Reference,
+        customer_name: row.CustomerName,
+        customer_email: row.CustomerEmail,
+        status,
+        total_price: row.TongTien
+      });
+    }
   }
 
   const byCode = new Map();
@@ -451,7 +399,7 @@ async function ssBuildAllAdminVouchersWithStats() {
 
     const recentRedemptions = [];
     for (const u of list) {
-      const lb = u.bookingExternalId ? localBookingsMap.get(u.bookingExternalId) : null;
+      const lb = u.bookingExternalId ? bookingMap.get(String(u.bookingExternalId)) : null;
       const bStatus = lb?.status || u.status;
       const bTotal = lb ? Number(lb.total_price || 0) : Number(u.bookingTotal || 0);
       if (u.status === "ACTIVE" && bStatus !== "CANCELLED") {
@@ -486,15 +434,14 @@ async function ssBuildAllAdminVouchersWithStats() {
 }
 
 async function ssReleaseVoucherByExternalBooking(bookingId) {
-  if (!useSqlServerVouchers() || !bookingId) return;
-  try {
-    const allUses = await ssListVoucherUses(null);
-    const matches = allUses.filter(u => u.bookingExternalId === String(bookingId) && u.status === "ACTIVE");
-    if (matches.length === 0) return;
+  if (!bookingId) return;
+  const allUses = await ssListVoucherUses(null);
+  const matches = allUses.filter(u => u.bookingExternalId === String(bookingId) && u.status === "ACTIVE");
+  if (matches.length === 0) return;
 
-    const req = ssNewRequest(getRawPool());
-    req.input("bookingExtId", String(bookingId));
-    const updRes = await req.query(`
+  const req = await ssNewRequest();
+  req.input("bookingExtId", mssql.NVarChar(100), String(bookingId));
+  const updRes = await req.query(`
       UPDATE dbo.AUDITLOG
       SET DuLieuMoi = JSON_MODIFY(DuLieuMoi, '$.status', N'RELEASED')
       OUTPUT UPPER(inserted.DuLieuCu) AS MaCode
@@ -502,24 +449,21 @@ async function ssReleaseVoucherByExternalBooking(bookingId) {
         AND ISJSON(DuLieuMoi) = 1
         AND JSON_VALUE(CASE WHEN ISJSON(DuLieuMoi) = 1 THEN DuLieuMoi END, '$.bookingExternalId') = @bookingExtId
         AND JSON_VALUE(CASE WHEN ISJSON(DuLieuMoi) = 1 THEN DuLieuMoi END, '$.status') = N'ACTIVE'
-    `);
-    const releasedCodes = new Map();
-    for (const r of (updRes.recordset || [])) {
-      const c = String(r.MaCode || "").toUpperCase();
-      if (c) releasedCodes.set(c, (releasedCodes.get(c) || 0) + 1);
+  `);
+  const releasedCodes = new Map();
+  for (const row of (updRes.recordset || [])) {
+    const code = String(row.MaCode || "").toUpperCase();
+    if (code) releasedCodes.set(code, (releasedCodes.get(code) || 0) + 1);
+  }
+  for (const [code, count] of releasedCodes.entries()) {
+    const voucher = await ssGetVoucherByIdOrCode(code);
+    if (voucher) {
+      const nextPayload = { ...voucher.rawPayload, usedCount: Math.max(0, Number(voucher.used_count || 0) - count), updatedAt: new Date().toISOString() };
+      const updateReq = await ssNewRequest();
+      updateReq.input("maLog", mssql.BigInt, voucher.maLog);
+      updateReq.input("payload", mssql.NVarChar(mssql.MAX), JSON.stringify(nextPayload));
+      await updateReq.query("UPDATE dbo.AUDITLOG SET DuLieuMoi = @payload WHERE MaLog = @maLog AND HanhDong = N'VOUCHER_DEF'");
     }
-    for (const [code, cnt] of releasedCodes.entries()) {
-      const v = await ssGetVoucherByIdOrCode(code);
-      if (v) {
-        const nextPayload = { ...v.rawPayload, usedCount: Math.max(0, Number(v.used_count || 0) - cnt), updatedAt: new Date().toISOString() };
-        const dReq = ssNewRequest(getRawPool());
-        dReq.input("maLog", v.maLog);
-        dReq.input("payload", JSON.stringify(nextPayload));
-        await dReq.query("UPDATE dbo.AUDITLOG SET DuLieuMoi = @payload WHERE MaLog = @maLog AND HanhDong = N'VOUCHER_DEF'");
-      }
-    }
-  } catch (err) {
-    console.warn("[SQL SERVER] Release voucher warning:", err.message);
   }
 }
 
@@ -633,53 +577,10 @@ function parseAdminVoucherInput(body, isPatch = false) {
   return { data: out };
 }
 
-function buildAdminVoucherStats(voucherId) {
-  const redRows = db.prepare(`
-    SELECT vr.*, b.reference AS booking_ref, b.customer_name AS booking_customer_name,
-           b.status AS booking_status, b.total_price AS booking_total_price
-    FROM voucher_redemptions vr
-    LEFT JOIN bookings b ON b.id = vr.booking_id
-    WHERE vr.voucher_id = ?
-    ORDER BY vr.created_at DESC
-    LIMIT 20
-  `).all(voucherId);
-
-  const agg = db.prepare(`
-    SELECT
-      COUNT(CASE WHEN vr.status = 'ACTIVE' AND COALESCE(b.status, '') != 'CANCELLED' THEN 1 END) AS active_cnt,
-      COUNT(CASE WHEN vr.status = 'ACTIVE' AND b.status IN ('PAID', 'CONFIRMED', 'COMPLETED') THEN 1 END) AS paid_cnt,
-      COALESCE(SUM(CASE WHEN vr.status = 'ACTIVE' AND COALESCE(b.status, '') != 'CANCELLED' THEN vr.discount_amount ELSE 0 END), 0) AS discount_sum,
-      COALESCE(SUM(CASE WHEN vr.status = 'ACTIVE' AND COALESCE(b.status, '') != 'CANCELLED' THEN COALESCE(b.total_price, 0) ELSE 0 END), 0) AS revenue_sum
-    FROM voucher_redemptions vr
-    LEFT JOIN bookings b ON b.id = vr.booking_id
-    WHERE vr.voucher_id = ?
-  `).get(voucherId);
-
-  return {
-    activeRedemptions: Number(agg?.active_cnt ?? 0),
-    completedRedemptions: Number(agg?.paid_cnt ?? 0),
-    totalDiscountGranted: Number(agg?.discount_sum ?? 0),
-    totalRevenue: Number(agg?.revenue_sum ?? 0),
-    recentRedemptions: redRows.slice(0, 10).map(r => ({
-      bookingId: r.booking_id,
-      bookingRef: r.booking_ref || r.booking_id,
-      customerName: r.booking_customer_name || r.customer_email || "Khách hàng",
-      customerEmail: r.customer_email || "",
-      bookingStatus: r.booking_status || r.status,
-      discountAmount: Number(r.discount_amount || 0),
-      bookingTotal: Number(r.booking_total_price || 0),
-      status: r.status,
-      createdAt: r.created_at
-    }))
-  };
-}
-
 module.exports = {
   toSqlDateValue,
   publicVoucher,
   calculateVoucherDiscount,
-  validateVoucherForOrder,
-  releaseBookingVoucherRedemption,
   mapSqlServerVoucherRow,
   buildSqlServerVoucherJson,
   ssNewRequest,
@@ -689,6 +590,5 @@ module.exports = {
   ssValidateVoucherForOrder,
   ssBuildAllAdminVouchersWithStats,
   ssReleaseVoucherByExternalBooking,
-  parseAdminVoucherInput,
-  buildAdminVoucherStats
+  parseAdminVoucherInput
 };

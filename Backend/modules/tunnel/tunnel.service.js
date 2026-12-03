@@ -24,7 +24,7 @@ function registerRelayWithCloud(tunnelUrl) {
 }
 
 async function startAutoTunnel(localPort) {
-  if (process.env.DELTA_DB_PATH || String(process.env.PORT) === "0" || process.env.ENABLE_TUNNEL === "false" || process.env.RENDER || process.env.NODE_ENV === "production") {
+  if (String(process.env.PORT) === "0" || process.env.ENABLE_TUNNEL === "false" || process.env.RENDER || process.env.NODE_ENV === "production") {
     return;
   }
 

@@ -1,48 +1,54 @@
-# Tài Liệu Database — Delta Travel 2.0
+# Tài liệu Database — Delta Travel 2.0
 
-Tầng dữ liệu nằm trong `Backend/database/`, sử dụng kiến trúc **Dual-Database (SQLite cục bộ + Microsoft SQL Server trực tuyến)**.
+Backend Node.js chỉ sử dụng Microsoft SQL Server làm cơ sở dữ liệu. Backend không khởi tạo SQLite, không đồng bộ dữ liệu sang database cục bộ và không tự chạy migration khi khởi động.
 
----
+## Các tệp database
 
-## 1. Các tệp tin trong `Backend/database/`
+- `Backend/database/schema.sql`: migration T-SQL lặp an toàn, tạo/điều chỉnh schema và index nhưng không xóa bảng hoặc dữ liệu.
+- `Backend/database/queries.sql`: các view truy vấn tour, lịch khởi hành, đơn đặt và sổ hoàn tiền.
+- `Backend/database/programmability.sql`: trigger và stored procedure quản lý ghế, đơn đặt, thanh toán và hoàn tiền.
+- `Backend/database/sqlserver.js`: quản lý connection pool và kiểm tra schema SQL Server.
+- `Backend/database/sqlserver_repository.js`: các thao tác đọc/ghi dữ liệu nghiệp vụ.
+- `Backend/database/sqlserver_sync_service.js`: các thao tác nghiệp vụ có transaction, trigger và audit log; không đồng bộ sang database khác.
 
-- `Backend/database/sqlite.js` — Khởi tạo **11 bảng SQLite** tại `Backend/database/delta_dev.db` và seed dữ liệu khởi tạo (`initDatabase()`).
-- `Backend/database/sqlserver.js` — Quản lý connection pool tới Microsoft SQL Server, khởi tạo schema Voucher trên `dbo.AUDITLOG`, fallback sync.
-- `Backend/database/sqlserver_sync_service.js` — Dịch vụ đồng bộ hai chiều giữa SQLite và **12 bảng chuẩn T-SQL** trên SQL Server (`sql8020.site4now.net:1433 / db_ad0b71_dattour`).
+## Kết nối và vận hành
 
----
+Backend dùng một connection pool dùng chung, giới hạn tối đa 5 kết nối và không giữ kết nối tối thiểu khi nhàn rỗi. Connection timeout là 20 giây, request timeout là 30 giây. Kết nối được kiểm tra khi tái sử dụng sau thời gian nhàn rỗi; pool được đóng khi Backend tắt bình thường.
 
-## 2. 11 Bảng SQLite (`Backend/database/delta_dev.db`)
+Danh sách tour tải lịch khởi hành và lịch trình trong cùng truy vấn SQL Server thay vì truy vấn riêng cho từng tour. Các thao tác ghi nhiều ảnh hoặc ngày lịch trình được gửi theo lô trong transaction.
 
-| STT | Tên bảng | Vai trò |
-| :---: | :--- | :--- |
-| 1 | `users` | Tài khoản khách hàng & quản trị viên (tự động đồng bộ từ `dbo.NGUOIDUNG`). |
-| 2 | `sessions` | Phiên đăng nhập Cookie Session (`token_hash`, `csrf_hash`, `expires_at`). |
-| 3 | `tours` | Danh mục tour du lịch (`id`, `slug`, `title`, `region`, `price`, `active`). |
-| 4 | `tour_cost_items` | Chi tiết hạng mục chi phí gốc của tour. |
-| 5 | `itinerary_items` | Lịch trình từng ngày của tour. |
-| 6 | `schedules` | Chuyến khởi hành (`tour_id`, `departure_at`, `total_seats`, `reserved_seats`). |
-| 7 | `bookings` | Đơn đặt tour (`reference`, `user_id`, `schedule_id`, `total_price`, `status`, `payment_evidence`). |
-| 8 | `vouchers` | Mã giảm giá khi chạy chế độ SQLite độc lập. |
-| 9 | `voucher_redemptions` | Lịch sử áp dụng voucher theo đơn hàng. |
-| 10 | `favorites` | Tour yêu thích của người dùng. |
-| 11 | `audit_events` | Nhật ký kiểm toán hệ thống. |
+## Bảng được quản lý
 
----
+Schema có 16 bảng theo ERD ban đầu:
 
-## 3. 12 Bảng Microsoft SQL Server (`dbo.*`)
+1. `dbo.NGUOIDUNG`
+2. `dbo.DANHMUC`
+3. `dbo.TOUR`
+4. `dbo.HINHANH_TOUR`
+5. `dbo.LICH_TRINH_DETAIL`
+6. `dbo.CHUYENKHOIHANH`
+7. `dbo.DATTOUR`
+8. `dbo.CHITIET_HANHKHACH`
+9. `dbo.THANHTOAN`
+10. `dbo.DANHGIA`
+11. `dbo.BAIVIET_QUANGBA`
+12. `dbo.AUDITLOG`
+13. `dbo.TOUR_YEUTHICH`
+14. `dbo.LIENHE_TUVAN`
+15. `dbo.BANNER_QUANGCAO`
+16. `dbo.YEUCAU_HOANTIEN_DOILICH`
 
-| STT | Bảng SQL Server | Ánh xạ nghiệp vụ |
-| :---: | :--- | :--- |
-| 1 | `dbo.NGUOIDUNG` | Người dùng (đồng bộ hai chiều với SQLite `users` khi đăng ký, đăng nhập, đổi/đặt lại mật khẩu). |
-| 2 | `dbo.DANHMUC` | Danh mục tour. |
-| 3 | `dbo.TOUR` | Thông tin chính của tour. |
-| 4 | `dbo.HINHANH_TOUR` | Thư viện hình ảnh tour. |
-| 5 | `dbo.LICH_TRINH_DETAIL` | Chi tiết lịch trình từng ngày. |
-| 6 | `dbo.CHUYENKHOIHANH` | Lịch khởi hành & số chỗ còn lại. |
-| 7 | `dbo.DATTOUR` | Đơn đặt tour chính thức. |
-| 8 | `dbo.CHITIET_HANHKHACH` | Danh sách hành khách đi kèm. |
-| 9 | `dbo.THANHTOAN` | Lịch sử giao dịch thanh toán (SePay MBBank / Admin duyệt). |
-| 10 | `dbo.DANHGIA` | Đánh giá & nhận xét của khách hàng. |
-| 11 | `dbo.BAIVIET_QUANGBA` | Bài viết cẩm nang / quảng bá du lịch. |
-| 12 | `dbo.AUDITLOG` | Nhật ký kiểm toán & lưu trữ cấu hình/lượt sử dụng Voucher (`VOUCHER_DEF`, `VOUCHER_USE`). |
+Hai bảng bổ sung hỗ trợ chức năng mới:
+
+- `dbo.HOANTIEN`: sổ giao dịch hoàn tiền, liên kết yêu cầu, đơn đặt, thanh toán gốc và người xử lý.
+- `dbo.API_PHIENDANGNHAP`: lưu session/cookie và CSRF hash bền vững trong SQL Server.
+
+Voucher hiện tiếp tục được lưu thành bản ghi có cấu trúc trong `dbo.AUDITLOG` (`VOUCHER_DEF`, `VOUCHER_USE`) để tránh tạo thêm nguồn dữ liệu song song.
+
+## Kiểm tra schema và bảo toàn dữ liệu
+
+1. Cấu hình `SQL_SERVER_USER`, `SQL_SERVER_PASS`, `SQL_SERVER_HOST`, `SQL_SERVER_DB` (hoặc các biến `DELTA_MSSQL_*` tương ứng).
+2. Khởi động Backend và kiểm tra `/api/v1/health/ready`.
+3. Nếu readiness báo thiếu schema, dừng triển khai và kiểm tra database hiện hữu; Backend không tự chạy migration.
+
+Yêu cầu tối ưu Backend giữ nguyên 18 bảng và không thay đổi hay chạy các script SQL. Readiness kiểm tra các bảng, view, trigger và procedure mà ứng dụng cần. Không chạy `schema.sql`, `queries.sql` hoặc `programmability.sql` nếu chưa được chủ dự án duyệt riêng.
