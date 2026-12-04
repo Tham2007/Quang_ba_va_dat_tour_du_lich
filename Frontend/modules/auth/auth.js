@@ -310,11 +310,6 @@ function initAuthEventListeners() {
   }
 
   // Form Quên mật khẩu
-  const forgotForm = document.getElementById("forgotForm");
-  if (forgotForm) {
-    forgotForm.addEventListener("submit", handleForgotSubmit);
-  }
-
   // Form Cập nhật hồ sơ
   const profileEditForm = document.getElementById("profileEditForm");
   if (profileEditForm) {
@@ -413,44 +408,6 @@ async function handleLoginSubmit(e) {
     }
   } catch (_) {
     showAuthError("loginGeneralError", "Máy chủ không phản hồi. Không hỗ trợ đăng nhập offline.");
-  }
-}
-
-/**
- * Xử lý Quên mật khẩu
- */
-async function handleForgotSubmit(e) {
-  e.preventDefault();
-  clearAuthErrors();
-  const account = document.getElementById("forgotAccount")?.value.trim() || "";
-  const newPass = document.getElementById("forgotNewPassword")?.value || "";
-  const confirmPass = document.getElementById("forgotConfirmPassword")?.value || "";
-
-  if (!account) return showAuthError("forgotAccountError", "Vui lòng nhập Email hoặc Số điện thoại.");
-  if (!newPass || newPass.length < 6) return showAuthError("forgotNewPasswordError", "Mật khẩu mới phải có ít nhất 6 ký tự.");
-  if (newPass !== confirmPass) return showAuthError("forgotConfirmPasswordError", "Mật khẩu xác nhận không khớp.");
-
-  if (typeof DeltaAPI === "undefined" || typeof DeltaAPI.resetPassword !== "function") {
-    return showAuthError("forgotAccountError", "Không thể kết nối máy chủ xác thực.");
-  }
-
-  try {
-    const res = await DeltaAPI.resetPassword(account, newPass);
-    if (!res || !res.success) {
-      return showAuthError("forgotAccountError", res?.error || res?.detail || "Không thể đặt lại mật khẩu.");
-    }
-    if (res.user) {
-      const u = res.user;
-      const profile = { id: u.id, fullName: u.fullName, email: u.email, phone: u.phone, role: u.role || "CUSTOMER", title: u.role === "ADMIN" ? "Ban Quản Trị" : "Thành viên" };
-      setCurrentUser(profile);
-    }
-    bootstrap.Modal.getInstance(document.getElementById("authModal"))?.hide();
-    document.getElementById("forgotForm")?.reset();
-    if (typeof showToast === "function") {
-      showToast("Đặt lại mật khẩu thành công! Đã tự động đăng nhập.", "success");
-    }
-  } catch (err) {
-    showAuthError("forgotAccountError", err.message || "Lỗi kết nối máy chủ.");
   }
 }
 
@@ -739,9 +696,9 @@ async function handleChangePassword(e) {
   const newPass = document.getElementById("profileNewPass")?.value;
   const confirmNewPass = document.getElementById("profileConfirmNewPass")?.value;
 
-  if (!newPass || newPass.length < 6) {
+  if (!newPass || newPass.length < 12 || newPass.length > 128) {
     if (typeof showAppNotice === "function") {
-      showAppNotice("Mật khẩu mới phải có tối thiểu 6 ký tự!", "Mật Khẩu Quá Ngắn", "warning");
+      showAppNotice("Mật khẩu mới phải có từ 12 đến 128 ký tự!", "Mật Khẩu Không Hợp Lệ", "warning");
     }
     return;
   }

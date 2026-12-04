@@ -1780,50 +1780,11 @@
           <!-- PANE 3: FORM QUÊN MẬT KHẨU -->
           <div id="authPane_forgot" class="auth-pane" style="display: none;">
             <p class="text-muted small mb-3">
-              Nhập Email hoặc Số điện thoại đã đăng ký để tạo mật khẩu mới cho tài khoản của bạn.
+              Vì lý do bảo mật, không thể đặt lại mật khẩu chỉ bằng email hoặc số điện thoại. Hãy đăng nhập để đổi mật khẩu, hoặc liên hệ quản trị viên để được hỗ trợ khôi phục tài khoản.
             </p>
-            <form id="forgotForm" novalidate>
-              <div class="auth-form-group">
-                <label for="forgotAccount">Email hoặc Số điện thoại <span class="text-danger">*</span></label>
-                <div class="auth-input-wrapper">
-                  <i class="bi bi-envelope-at-fill input-icon"></i>
-                  <input type="text" class="form-control" id="forgotAccount" placeholder="Nhập Email hoặc SĐT..." required>
-                </div>
-                <div class="auth-error-msg" id="forgotAccountError"></div>
-              </div>
-
-              <div class="auth-form-group">
-                <label for="forgotNewPassword">Mật khẩu mới (tối thiểu 6 ký tự) <span class="text-danger">*</span></label>
-                <div class="auth-input-wrapper">
-                  <i class="bi bi-key-fill input-icon"></i>
-                  <input type="password" class="form-control" id="forgotNewPassword" placeholder="Nhập mật khẩu mới..." required>
-                  <button type="button" class="btn-toggle-pass" onclick="togglePasswordVisibility('forgotNewPassword', this)" title="Ẩn/hiện mật khẩu">
-                    <i class="bi bi-eye-fill"></i>
-                  </button>
-                </div>
-                <div class="auth-error-msg" id="forgotNewPasswordError"></div>
-              </div>
-
-              <div class="auth-form-group">
-                <label for="forgotConfirmPassword">Xác nhận mật khẩu mới <span class="text-danger">*</span></label>
-                <div class="auth-input-wrapper">
-                  <i class="bi bi-check2-all input-icon"></i>
-                  <input type="password" class="form-control" id="forgotConfirmPassword" placeholder="Nhập lại mật khẩu mới..." required>
-                  <button type="button" class="btn-toggle-pass" onclick="togglePasswordVisibility('forgotConfirmPassword', this)" title="Ẩn/hiện mật khẩu">
-                    <i class="bi bi-eye-fill"></i>
-                  </button>
-                </div>
-                <div class="auth-error-msg" id="forgotConfirmPasswordError"></div>
-              </div>
-
-              <button type="submit" class="btn btn-auth-submit">
-                <i class="bi bi-arrow-repeat me-1"></i> Đặt Lại Mật Khẩu
-              </button>
-
-              <p class="auth-footer-text">
-                Nhớ lại mật khẩu? <a href="javascript:void(0)" onclick="switchAuthTab('login')">Quay lại Đăng nhập</a>
-              </p>
-            </form>
+            <button type="button" class="btn btn-auth-submit" onclick="switchAuthTab('login')">
+              <i class="bi bi-arrow-left me-1"></i> Quay lại Đăng nhập
+            </button>
           </div>
         </div>
       </div>
@@ -1919,12 +1880,12 @@
                   <input type="password" class="form-control" id="profileCurrentPass" required>
                 </div>
                 <div class="mb-3">
-                  <label class="form-label small fw-bold text-dark" data-i18n="profile_new_pass">Mật khẩu mới (tối thiểu 6 ký tự)</label>
-                  <input type="password" class="form-control" id="profileNewPass" required>
+                  <label class="form-label small fw-bold text-dark" data-i18n="profile_new_pass">Mật khẩu mới (12–128 ký tự)</label>
+                  <input type="password" class="form-control" id="profileNewPass" minlength="12" maxlength="128" required>
                 </div>
                 <div class="mb-3">
                   <label class="form-label small fw-bold text-dark" data-i18n="profile_confirm_pass">Xác nhận mật khẩu mới</label>
-                  <input type="password" class="form-control" id="profileConfirmNewPass" required>
+                  <input type="password" class="form-control" id="profileConfirmNewPass" minlength="12" maxlength="128" required>
                 </div>
                 <button type="submit" class="btn btn-dark w-100 fw-bold py-2 rounded-pill shadow-sm">
                   <i class="bi bi-shield-check me-1"></i> <span data-i18n="profile_btn_update_pass">Cập Nhật Mật Khẩu</span>

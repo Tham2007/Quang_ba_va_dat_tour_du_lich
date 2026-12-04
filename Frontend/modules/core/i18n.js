@@ -288,7 +288,7 @@ const DELTA_TRANSLATIONS = {
     profile_name_placeholder: "Họ và tên thực tế",
     profile_phone_placeholder: "Số điện thoại thực tế",
     profile_curr_pass: "Mật khẩu hiện tại",
-    profile_new_pass: "Mật khẩu mới (tối thiểu 6 ký tự)",
+    profile_new_pass: "Mật khẩu mới (12–128 ký tự)",
     profile_confirm_pass: "Xác nhận mật khẩu mới",
     profile_btn_update_pass: "Cập Nhật Mật Khẩu",
 
@@ -630,7 +630,7 @@ const DELTA_TRANSLATIONS = {
     profile_name_placeholder: "Full name",
     profile_phone_placeholder: "Phone number",
     profile_curr_pass: "Current password",
-    profile_new_pass: "New password (min 6 characters)",
+    profile_new_pass: "New password (12–128 characters)",
     profile_confirm_pass: "Confirm new password",
     profile_btn_update_pass: "Update Password",
 

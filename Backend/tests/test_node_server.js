@@ -13,6 +13,7 @@ const sqlServerService = require("../database/sqlserver_sync_service");
 const { ensureBookingSchema, validateSqlServerSchema } = require("../database/sqlserver");
 const { MIGRATION_FILES, splitSqlBatches } = require("../database/sqlserver_migrations");
 const { availableSeatsForSchedule, publicSchedule } = require("../utils/formatters");
+const { hashPassword, verifyPassword } = require("../utils/crypto");
 const { createAuthRouter } = require("../modules/auth/auth.routes");
 const authMiddleware = require("../middleware/auth");
 const voucherService = require("../modules/voucher/voucher.service");
@@ -114,6 +115,22 @@ async function runTests() {
     assert.match(bookingPage, /Đặt tour không thành công vì bạn chưa thanh toán trong 15 phút/);
     assert.match(bookingPage, /window\.location\.assign\("\/"\)/);
     assert.match(bookingPage, /startPaymentCountdown\(15 \* 60, booking\.expiresAt\)/);
+  });
+  check("Password verification has no bypass and password reset requires authentication", () => {
+    const cryptoSource = read("utils/crypto.js");
+    const authRoutes = read("modules/auth/auth.routes.js");
+    const authApi = read("../Frontend/modules/core/api.js");
+    const authUi = read("../Frontend/modules/auth/auth.js");
+    const storedHash = hashPassword("Test-only long passphrase 2026!");
+    assert.equal(verifyPassword("Test-only long passphrase 2026!", storedHash), true);
+    assert.equal(verifyPassword("Incorrect test passphrase", storedHash), false);
+    assert.doesNotMatch(cryptoSource, /\.includes\(password\)/);
+    assert.match(authRoutes, /router\.post\("\/api\/v1\/auth\/reset-password", requireAuth/);
+    assert.match(authRoutes, /verifyPassword\(currentPassword, req\.user\.password_hash\)/);
+    assert.match(authRoutes, /newPassword\.length < 12/);
+    assert.doesNotMatch(authApi, /resetPassword,/);
+    assert.doesNotMatch(authUi, /DeltaAPI\.resetPassword/);
+    assert.match(authRoutes, /new_password\.length < 12/);
   });
   check("Public booking availability uses the same schedule seat calculation", () => {
     const schedule = {

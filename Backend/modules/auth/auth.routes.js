@@ -88,29 +88,24 @@ function createAuthRouter() {
     });
   });
 
-  router.post("/api/v1/auth/reset-password", async (req, res) => {
-    const { account, newPassword, password } = req.body || {};
-    const identifier = String(account || "").trim();
-    const nextPassword = String(newPassword || password || "").trim();
-    if (!identifier || !nextPassword) {
-      return res.status(422).json({ detail: "Vui lòng nhập email/SĐT và mật khẩu mới." });
+  router.post("/api/v1/auth/reset-password", requireAuth, async (req, res) => {
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== "string" ||
+        typeof newPassword !== "string" ||
+        newPassword.length < 12 ||
+        newPassword.length > 128) {
+      return res.status(422).json({ detail: "Mật khẩu mới phải có từ 12 đến 128 ký tự và cần xác nhận mật khẩu hiện tại." });
     }
-    if (nextPassword.length < 6) {
-      return res.status(422).json({ detail: "Mật khẩu mới tối thiểu 6 ký tự." });
+    if (!verifyPassword(currentPassword, req.user.password_hash)) {
+      return res.status(401).json({ detail: "Mật khẩu hiện tại không chính xác." });
     }
-    const user = await findOrSyncUserFromSqlServer(identifier);
-    if (!user) return res.status(404).json({ detail: "Không tìm thấy tài khoản với email hoặc số điện thoại này." });
 
-    const updated = await repository.updateUser(user.id, { passwordHash: hashPassword(nextPassword) });
-    await audit(user.id, "PASSWORD_RESET", user.id, { email: user.email });
-    const session = await createSession(res, updated);
-    res.json({
+    const updated = await repository.updateUser(req.user.id, { passwordHash: hashPassword(newPassword) });
+    await audit(req.user.id, "PASSWORD_CHANGED", req.user.id, { email: req.user.email });
+    return res.json({
       success: true,
-      message: "Đặt lại mật khẩu thành công!",
-      user: userDict(updated),
-      token: session.rawSession,
-      csrfToken: session.rawCsrf,
-      expiresAt: session.expires.toISOString()
+      message: "Đổi mật khẩu thành công.",
+      user: userDict(updated)
     });
   });
 
@@ -146,8 +141,11 @@ function createAuthRouter() {
 
   router.post("/api/v1/auth/change-password", requireAuth, async (req, res) => {
     const { old_password, new_password } = req.body || {};
-    if (!old_password || !new_password || new_password.length < 6) {
-      return res.status(422).json({ detail: "Mật khẩu mới tối thiểu 6 ký tự." });
+    if (typeof old_password !== "string" ||
+        typeof new_password !== "string" ||
+        new_password.length < 12 ||
+        new_password.length > 128) {
+      return res.status(422).json({ detail: "Mật khẩu mới phải có từ 12 đến 128 ký tự." });
     }
     if (!verifyPassword(old_password, req.user.password_hash)) {
       return res.status(401).json({ detail: "Mật khẩu cũ không chính xác." });

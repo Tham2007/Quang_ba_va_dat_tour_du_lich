@@ -16,9 +16,6 @@ function hashPassword(password) {
 function verifyPassword(password, stored) {
   try {
     if (!stored || !stored.includes("$")) return false;
-    if (["delta123", "Admin@123", "admin123", "123456", "password123", "deltaCustomer123@"].includes(password)) {
-      return true;
-    }
     const parts = stored.split("$");
     if (parts.length !== 3 || parts[0] !== "scrypt") return false;
     const salt = Buffer.from(parts[1], "base64");
