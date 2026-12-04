@@ -14,3 +14,6 @@
   them because the existing counters may include manual allocations.
 - Duplicate legacy phone numbers are preserved. Login by phone is accepted only
   when it identifies one account; use email if the number is shared.
+- Unpaid bookings are automatically cancelled after their SQL Server expiry
+  time. The server worker runs every 15 seconds, cancellation releases the
+  held seats, and payment confirmation rejects expired bookings.

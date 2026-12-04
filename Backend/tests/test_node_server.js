@@ -62,15 +62,17 @@ async function runTests() {
     for (const name of [
       "TRG_DATTOUR_CheckAndLockSeats", "TRG_DATTOUR_HandleCancellation",
       "TRG_DANHGIA_CheckCompletedTour", "sp_TaoDonDatTour",
-      "sp_XacNhanThanhToanDonTour", "sp_HuyDonDatTour",
+      "sp_XacNhanThanhToanDonTour", "sp_HuyDonDatTour", "sp_ExpireUnpaidBookings",
       "sp_TaoYeuCauHoanTien", "sp_DuyetHoanTien"
     ]) assert.match(programmability, new RegExp(name));
     assert.match(programmability, /@SoLuongKhach <> @SoNguoiLon \+ @TreEm \+ @EmBe/);
     assert.match(programmability, /sys\.sp_getapplock/);
+    assert.match(programmability, /@ExpiresAt <= SYSUTCDATETIME\(\)[\s\S]*THROW 51028/);
+    assert.match(programmability, /PAYMENT_EXPIRED: quá thời hạn thanh toán 15 phút/);
   });
   const completePool = {
     request: () => ({
-      query: async () => ({ recordset: [{ TableCount: 18, ProgrammabilityCount: 12 }] })
+      query: async () => ({ recordset: [{ TableCount: 18, ProgrammabilityCount: 13 }] })
     })
   };
   assert.equal(await validateSqlServerSchema(completePool), true);
@@ -93,7 +95,7 @@ async function runTests() {
   await assert.rejects(
     () => validateSqlServerSchema({
       request: () => ({
-        query: async () => ({ recordset: [{ TableCount: 18, ProgrammabilityCount: 11 }] })
+        query: async () => ({ recordset: [{ TableCount: 18, ProgrammabilityCount: 12 }] })
       })
     }),
     /schema is incomplete/
@@ -103,6 +105,16 @@ async function runTests() {
   }
   passed++;
   console.log("[PASS] Readiness requires all tables, views, procedures and triggers");
+  check("Payment expiry is enforced and the browser confirms cancellation before redirecting", () => {
+    const bookingPage = read("../Frontend/booking.html");
+    const bookingRoutes = read("modules/booking/booking.routes.js");
+    const paymentRoutes = read("modules/payment/payment.routes.js");
+    assert.match(bookingRoutes, /\/api\/v1\/bookings\/:booking_id\/expire/);
+    assert.match(paymentRoutes, /Number\(error\.number\) === 51028/);
+    assert.match(bookingPage, /Đặt tour không thành công vì bạn chưa thanh toán trong 15 phút/);
+    assert.match(bookingPage, /window\.location\.assign\("\/"\)/);
+    assert.match(bookingPage, /startPaymentCountdown\(15 \* 60, booking\.expiresAt\)/);
+  });
   check("Public booking availability uses the same schedule seat calculation", () => {
     const schedule = {
       id: "SCHED-8", tour_id: "DL-TEST77", departure_at: "2030-01-01",
@@ -111,6 +123,26 @@ async function runTests() {
     assert.equal(availableSeatsForSchedule(schedule), 38);
     assert.equal(publicSchedule(schedule).availableSeats, 38);
   });
+  let expiryRequestName = null;
+  let expiryBookingId = null;
+  sqlServerService.setPool({
+    request: () => ({
+      input(name, _type, value) {
+        if (name === "MaDatTour") expiryBookingId = value;
+        return this;
+      },
+      execute: async name => {
+        expiryRequestName = name;
+        return { recordset: [{ ExpiredCount: 1 }] };
+      }
+    })
+  });
+  assert.equal(await sqlServerService.expireUnpaidBookings(42), 1);
+  assert.equal(expiryRequestName, "dbo.sp_ExpireUnpaidBookings");
+  assert.equal(expiryBookingId, 42);
+  sqlServerService.setPool(null);
+  passed++;
+  console.log("[PASS] Expiry service targets the SQL Server cancellation procedure");
   await assert.rejects(
     () => sqlServerService.createBooking({ adults: 1, children: 1, infants: 1, totalSeats: 2 }),
     /Tổng số chỗ phải bằng tổng người lớn, trẻ em và em bé/

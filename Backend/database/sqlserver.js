@@ -20,7 +20,8 @@ const REQUIRED_OBJECTS = [
   ["TRG_DATTOUR_HandleCancellation", "TR"],
   ["TRG_DANHGIA_CheckCompletedTour", "TR"],
   ["sp_TaoDonDatTour", "P"], ["sp_XacNhanThanhToanDonTour", "P"],
-  ["sp_HuyDonDatTour", "P"], ["sp_TaoYeuCauHoanTien", "P"],
+  ["sp_HuyDonDatTour", "P"], ["sp_ExpireUnpaidBookings", "P"],
+  ["sp_TaoYeuCauHoanTien", "P"],
   ["sp_DuyetHoanTien", "P"]
 ];
 

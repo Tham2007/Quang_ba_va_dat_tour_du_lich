@@ -293,6 +293,22 @@ function createBookingRouter() {
     res.json(bookingDict(booking));
   });
 
+  router.post("/api/v1/bookings/:booking_id/expire", requireAuth, async (req, res) => {
+    const booking = await repository.getBookingById(req.params.booking_id);
+    if (!booking) return res.status(404).json({ detail: "Không tìm thấy đơn đặt tour." });
+    if (req.user.role !== "ADMIN" && booking.user_id !== req.user.id) {
+      return res.status(403).json({ detail: "Bạn không có quyền cập nhật đơn đặt tour này." });
+    }
+
+    try {
+      await sqlServerService.expireUnpaidBookings(booking.sql_id);
+      const updated = await repository.getBookingById(booking.id);
+      return res.json(bookingDict(updated));
+    } catch (error) {
+      return res.status(503).json({ detail: "Không thể xác nhận thời hạn đơn đặt tour trên SQL Server: " + error.message });
+    }
+  });
+
   router.post("/api/v1/bookings/:booking_id/pay", requireAuth, async (req, res) => {
     const body = req.body || {};
     const reference = String(body.reference || body.payment_evidence || body.paymentEvidence ||

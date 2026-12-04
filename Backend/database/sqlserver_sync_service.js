@@ -1324,6 +1324,15 @@ async function approveRefund({ bookingId, bookingRef, refundReference, amount, n
   return { success: true, ...(approved.recordset?.[0] || {}) };
 }
 
+async function expireUnpaidBookings(bookingId = null) {
+  const p = await getPool();
+  if (!p) throw new Error("SQL Server is unavailable.");
+  const request = p.request();
+  request.input("MaDatTour", mssql.Int, bookingId == null ? null : Number(bookingId));
+  const result = await request.execute("dbo.sp_ExpireUnpaidBookings");
+  return Number(result.recordset?.[0]?.ExpiredCount || 0);
+}
+
 /**
  * 10. RECORD PAYMENT (Ghi nhận thanh toán vào dbo.THANHTOAN & cập nhật dbo.DATTOUR)
  */
@@ -1657,6 +1666,7 @@ module.exports = {
   cancelBooking,
   createRefundRequest,
   approveRefund,
+  expireUnpaidBookings,
   recordPayment,
   createReview,
   getReviews,

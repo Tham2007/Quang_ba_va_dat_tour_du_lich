@@ -230,12 +230,17 @@ BEGIN
         IF @PaymentLockResult < 0
             THROW 51025, N'Không thể khóa mã giao dịch để xử lý thanh toán.', 1;
 
-        DECLARE @TongTien DECIMAL(18,2), @TrangThai NVARCHAR(50);
-        SELECT @TongTien = TongTien, @TrangThai = TrangThaiDat
+        DECLARE @TongTien DECIMAL(18,2), @TrangThai NVARCHAR(50),
+                @TrangThaiThanhToan NVARCHAR(50), @ExpiresAt DATETIME2(0);
+        SELECT @TongTien = TongTien, @TrangThai = TrangThaiDat,
+               @TrangThaiThanhToan = TrangThaiThanhToan, @ExpiresAt = ExpiresAt
         FROM dbo.DATTOUR WITH (UPDLOCK, HOLDLOCK)
         WHERE MaDatTour = @MaDatTour;
         IF @TongTien IS NULL THROW 51021, N'Không tìm thấy đơn đặt tour.', 1;
         IF @TrangThai = N'Đã hủy' THROW 51022, N'Không thể thu tiền cho đơn đã hủy.', 1;
+        IF ISNULL(@TrangThaiThanhToan, N'') <> N'Đã thanh toán'
+           AND @ExpiresAt IS NOT NULL AND @ExpiresAt <= SYSUTCDATETIME()
+            THROW 51028, N'Đơn đặt tour đã hết thời hạn thanh toán 15 phút.', 1;
         IF @SoTien <> @TongTien THROW 51023, N'Số tiền nhận không khớp tổng tiền đơn.', 1;
 
         IF EXISTS (
@@ -313,6 +318,64 @@ BEGIN
         INSERT INTO dbo.AUDITLOG (MaNguoiThucHien, HanhDong, DuLieuMoi)
         VALUES (@MaNguoiYeuCau, N'LY_DO_HUY_TOUR', CONCAT(N'Mã đơn: ', @MaDatTour, N'; Lý do: ', @LyDoHuy));
         COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_ExpireUnpaidBookings
+    @MaDatTour INT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        DECLARE @LockResult INT;
+        EXEC @LockResult = sys.sp_getapplock
+            @Resource = N'DeltaTravel:ExpireUnpaidBookings',
+            @LockMode = N'Exclusive',
+            @LockOwner = N'Transaction',
+            @LockTimeout = 15000;
+        IF @LockResult < 0
+            THROW 51029, N'Không thể khóa tiến trình xử lý đơn hết hạn.', 1;
+
+        DECLARE @Expired TABLE (
+            MaDatTour INT NOT NULL,
+            Reference VARCHAR(30) NULL,
+            MaKhachHang INT NOT NULL
+        );
+
+        ;WITH Expired AS (
+            SELECT TOP (200) MaDatTour
+            FROM dbo.DATTOUR WITH (UPDLOCK, ROWLOCK)
+            WHERE TrangThaiDat IN (N'Chờ xác nhận', N'Đã xác nhận')
+              AND ISNULL(TrangThaiThanhToan, N'') <> N'Đã thanh toán'
+              AND ExpiresAt IS NOT NULL
+              AND ExpiresAt <= SYSUTCDATETIME()
+              AND (@MaDatTour IS NULL OR MaDatTour = @MaDatTour)
+            ORDER BY ExpiresAt, MaDatTour
+        )
+        UPDATE booking
+        SET TrangThaiDat = N'Đã hủy',
+            CancellationReason = N'PAYMENT_EXPIRED: quá thời hạn thanh toán 15 phút',
+            UpdatedAt = SYSUTCDATETIME()
+        OUTPUT inserted.MaDatTour, inserted.Reference, inserted.MaKhachHang
+            INTO @Expired (MaDatTour, Reference, MaKhachHang)
+        FROM dbo.DATTOUR AS booking
+        JOIN Expired ON Expired.MaDatTour = booking.MaDatTour;
+
+        INSERT INTO dbo.AUDITLOG (MaNguoiThucHien, HanhDong, DuLieuMoi)
+        SELECT MaKhachHang, N'DON_TOUR_HET_HAN_THANH_TOAN',
+               CONCAT(N'Mã đơn: ', MaDatTour, N'; Tham chiếu: ', ISNULL(Reference, ''),
+                      N'; Hủy tự động sau 15 phút chưa thanh toán.')
+        FROM @Expired;
+
+        COMMIT TRANSACTION;
+        SELECT COUNT(*) AS ExpiredCount FROM @Expired;
     END TRY
     BEGIN CATCH
         IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;

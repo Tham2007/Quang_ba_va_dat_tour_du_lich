@@ -35,8 +35,9 @@ async function handleSepayWebhook(req, res) {
   const refMatch = content.match(/\b(BK\d{6,14})\b/i) || content.match(/(BK[A-Z0-9]{6,14})/i);
   const targetRef = refMatch ? refMatch[1].toUpperCase() : null;
 
+  let booking = null;
   try {
-    const booking = targetRef ? await repository.getBookingById(targetRef) : null;
+    booking = targetRef ? await repository.getBookingById(targetRef) : null;
     if (!booking) {
       return res.status(200).json({
         success: false,
@@ -54,6 +55,23 @@ async function handleSepayWebhook(req, res) {
       });
     }
     if (["CANCELLED", "REFUND_PENDING", "REFUNDED"].includes(booking.status)) {
+      if (booking.status === "CANCELLED" &&
+          String(booking.cancellation_reason || "").includes("PAYMENT_EXPIRED")) {
+        await audit("SEPAY_WEBHOOK", "PAYMENT_LATE_AFTER_EXPIRY", booking.id, {
+          provider: "SePay",
+          gateway,
+          sepayId,
+          amount: transferAmount,
+          referenceCode: transactionRef,
+          content
+        });
+        return res.status(200).json({
+          success: false,
+          message: "Đơn đã hết hạn nên không thể tự động ghi nhận khoản chuyển tiền này. Vui lòng liên hệ hỗ trợ để được đối soát.",
+          bookingId: booking.id,
+          reference: booking.reference
+        });
+      }
       return res.status(200).json({
         success: false,
         message: `Đơn đặt tour #${booking.reference} đang ở trạng thái ${booking.status}, không thể kích hoạt thanh toán.`,
@@ -98,6 +116,27 @@ async function handleSepayWebhook(req, res) {
       emailNotification
     });
   } catch (error) {
+    if (Number(error.number) === 51028) {
+      try {
+        await sqlServerService.expireUnpaidBookings(booking.sql_id);
+        await audit("SEPAY_WEBHOOK", "PAYMENT_LATE_AFTER_EXPIRY", booking.id, {
+          provider: "SePay",
+          gateway,
+          sepayId,
+          amount: transferAmount,
+          referenceCode: transactionRef,
+          content
+        });
+        return res.status(200).json({
+          success: false,
+          message: "Đơn đã hết hạn nên không thể tự động ghi nhận khoản chuyển tiền này. Vui lòng liên hệ hỗ trợ để được đối soát.",
+          bookingId: booking.id,
+          reference: booking.reference
+        });
+      } catch (expiryError) {
+        return res.status(503).json({ success: false, detail: "Không thể xử lý đơn đã hết hạn trên SQL Server: " + expiryError.message });
+      }
+    }
     res.status(503).json({ success: false, detail: "Không thể ghi nhận thanh toán trên SQL Server: " + error.message });
   }
 }

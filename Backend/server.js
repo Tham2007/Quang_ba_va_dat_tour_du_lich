@@ -143,8 +143,11 @@ app.use((err, req, res, next) => {
 
 // 6. Khởi động Server only after SQL Server migrations and readiness checks succeed.
 let server = null;
+let bookingExpiryTimer = null;
+let bookingExpiryRunning = false;
 
 function listenServer() {
+  startBookingExpiryWorker();
   server = app.listen(PORT, HOST, () => {
     const addr = server.address();
     const port = addr ? addr.port : PORT;
@@ -178,6 +181,26 @@ function listenServer() {
   });
 }
 
+function startBookingExpiryWorker() {
+  const expireDueBookings = async () => {
+    if (bookingExpiryRunning) return;
+    bookingExpiryRunning = true;
+    try {
+      const expiredCount = await sqlServerService.expireUnpaidBookings();
+      if (expiredCount > 0) {
+        console.info(`[BOOKING EXPIRY] Automatically cancelled ${expiredCount} unpaid expired booking(s).`);
+      }
+    } catch (error) {
+      console.error("[BOOKING EXPIRY] Failed to process expired bookings:", error.message);
+    } finally {
+      bookingExpiryRunning = false;
+    }
+  };
+
+  expireDueBookings();
+  bookingExpiryTimer = setInterval(expireDueBookings, 15000);
+}
+
 initDirectSqlServer()
   .then(listenServer)
   .catch(async err => {
@@ -192,6 +215,7 @@ initDirectSqlServer()
   });
 
 function cleanupAndExit() {
+  if (bookingExpiryTimer) clearInterval(bookingExpiryTimer);
   cleanupTunnel();
   const closeServer = callback => server ? server.close(callback) : callback();
   closeServer(async () => {
