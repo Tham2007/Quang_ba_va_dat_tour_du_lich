@@ -390,6 +390,11 @@ CREATE OR ALTER PROCEDURE dbo.sp_TaoYeuCauHoanTien
     @LyDo NVARCHAR(1000),
     @SoTienYeuCauHoan DECIMAL(18,2) = NULL,
     @ThongTinNganHang NVARCHAR(500) = NULL,
+    @BankBin VARCHAR(6) = NULL,
+    @BankName NVARCHAR(100) = NULL,
+    @AccountNumber VARCHAR(19) = NULL,
+    @AccountName NVARCHAR(70) = NULL,
+    @RefundReference VARCHAR(30) = NULL,
     @MaYeuCauMoi BIGINT OUTPUT
 AS
 BEGIN
@@ -408,6 +413,13 @@ BEGIN
         IF @SoTienYeuCauHoan IS NULL SET @SoTienYeuCauHoan = @DaThanhToan;
         IF @SoTienYeuCauHoan <= 0 OR @SoTienYeuCauHoan > @DaThanhToan
             THROW 51042, N'Số tiền yêu cầu hoàn không hợp lệ.', 1;
+        IF @BankBin IS NULL OR LEN(@BankBin) <> 6 OR @BankBin LIKE '%[^0-9]%'
+           OR NULLIF(LTRIM(RTRIM(@BankName)), N'') IS NULL
+           OR @AccountNumber IS NULL OR LEN(@AccountNumber) < 4 OR LEN(@AccountNumber) > 19
+           OR @AccountNumber LIKE '%[^A-Za-z0-9]%'
+           OR NULLIF(LTRIM(RTRIM(@AccountName)), N'') IS NULL
+           OR NULLIF(LTRIM(RTRIM(@RefundReference)), '') IS NULL
+            THROW 51044, N'Thông tin tài khoản nhận hoàn tiền không hợp lệ.', 1;
         IF EXISTS (
             SELECT 1 FROM dbo.YEUCAU_HOANTIEN_DOILICH WITH (UPDLOCK, HOLDLOCK)
             WHERE MaDatTour = @MaDatTour AND TrangThai = N'CHO_DUYET'
@@ -415,9 +427,11 @@ BEGIN
             THROW 51043, N'Đơn đã có yêu cầu đang chờ xử lý.', 1;
 
         INSERT INTO dbo.YEUCAU_HOANTIEN_DOILICH
-            (MaDatTour, MaNguoiDung, LoaiYeuCau, LyDo, SoTienYeuCauHoan, ThongTinNganHang)
+            (MaDatTour, MaNguoiDung, LoaiYeuCau, LyDo, SoTienYeuCauHoan, ThongTinNganHang,
+             BankBin, BankName, AccountNumber, AccountName, RefundReference)
         VALUES
-            (@MaDatTour, @MaNguoiDung, N'HOAN_TIEN', @LyDo, @SoTienYeuCauHoan, @ThongTinNganHang);
+            (@MaDatTour, @MaNguoiDung, N'HOAN_TIEN', @LyDo, @SoTienYeuCauHoan, @ThongTinNganHang,
+             @BankBin, @BankName, @AccountNumber, @AccountName, @RefundReference);
         SET @MaYeuCauMoi = CONVERT(BIGINT, SCOPE_IDENTITY());
 
         UPDATE dbo.DATTOUR

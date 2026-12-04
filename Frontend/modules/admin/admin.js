@@ -401,9 +401,11 @@ function rebuildAdminPayments() {
   });
 
   (AdminState.bookings || []).forEach(b => {
-    const isPaid = (b.status === "PAID" || b.statusCode === "PAID" || b.statusCode === "CONFIRMED" || b.statusCode === "COMPLETED" || b.paid === true || b.isPaid === true || b.paymentEvidence || b.payment_evidence);
+    const isRefundPending = b.status === "REFUND_PENDING" || b.statusCode === "REFUND_PENDING";
+    const isRefunded = b.status === "REFUNDED" || b.statusCode === "REFUNDED";
+    const isPaid = !isRefundPending && !isRefunded && (b.status === "PAID" || b.statusCode === "PAID" || b.statusCode === "CONFIRMED" || b.statusCode === "COMPLETED" || b.paid === true || b.isPaid === true || b.paymentEvidence || b.payment_evidence);
     const isCancelled = (b.status === "CANCELLED" || b.statusCode === "CANCELLED");
-    const pStatus = isCancelled ? "REFUND_REQUIRED" : (isPaid ? "SUCCEEDED" : "INITIATED");
+    const pStatus = isRefunded ? "REFUNDED" : ((isCancelled || isRefundPending) ? "REFUND_REQUIRED" : (isPaid ? "SUCCEEDED" : "INITIATED"));
     const payKey = "PAY-" + String(b.bookingId || b.reference || b.id).replace(/[^a-zA-Z0-9]/g, "").slice(-8);
 
     paymentMap.set(payKey, {
@@ -2916,8 +2918,8 @@ function renderTabBookings(container) {
                         </button>
                       ` : ''}
                       ${b.statusCode === 'REFUND_PENDING' ? `
-                        <button class="btn btn-warning text-dark fw-bold shadow-sm" onclick="openApproveRefundModal('${b.bookingId}')" title="Duyệt hoàn tiền 100% cho khách">
-                          <i class="bi bi-arrow-return-left me-1"></i> Hoàn Tiền
+                        <button class="btn btn-warning text-dark fw-bold shadow-sm" onclick="openRefundQrModal('${b.bookingId}')" title="Tạo QR chuyển khoản hoàn tiền">
+                          <i class="bi bi-qr-code me-1"></i> QR hoàn tiền
                         </button>
                       ` : ''}
                       ${b.statusCode !== 'CONFIRMED' && b.statusCode !== 'COMPLETED' && b.statusCode !== 'CANCELLED' && b.statusCode !== 'REFUND_PENDING' && b.statusCode !== 'REFUNDED' ? `
@@ -3151,96 +3153,51 @@ async function handleConfirmCancelSubmit(e) {
   }
 }
 
-/**
- * Modal Duyệt & Xác Nhận Hoàn Tiền Tour Trong 24h
- */
-function openApproveRefundModal(bookingId) {
+async function openRefundQrModal(bookingId) {
   const booking = AdminState.bookings.find(b => b.bookingId === bookingId || b.id === bookingId || b.reference === bookingId);
   if (!booking) return;
 
-  const modalEl = document.getElementById("adminRefundModal");
+  const modalEl = document.getElementById("adminBookingRefundModal");
   if (!modalEl) return;
 
-  document.getElementById("refundModalTargetId").value = booking.id || booking.bookingId;
-  document.getElementById("refundModalBookingId").textContent = booking.bookingId || booking.reference;
-  document.getElementById("refundModalCustomer").textContent = booking.customer?.fullName || booking.customerName || "Khách Hàng";
-  document.getElementById("refundModalPhone").textContent = booking.customer?.phone || booking.customerPhone || "Chưa cập nhật";
-  const refundAmt = Number(booking.pricing?.total ?? booking.totalPrice ?? 0);
-  document.getElementById("refundModalAmount").textContent = refundAmt.toLocaleString("vi-VN") + " đ";
-  
-  const bankInfoEl = document.getElementById("refundModalBankInfo");
-  if (bankInfoEl) {
-    bankInfoEl.textContent = booking.cancellationReason || "Khách yêu cầu chuyển khoản hoàn tiền theo STK ngân hàng ban đầu";
+  const setText = (id, value) => {
+    const element = document.getElementById(id);
+    if (element) element.textContent = value;
+  };
+  const qrImage = document.getElementById("refundQrImage");
+  const qrStatus = document.getElementById("refundQrStatus");
+  if (qrImage) {
+    qrImage.src = "";
+    qrImage.classList.add("d-none");
   }
-
-  const txInput = document.getElementById("refundTxRefInput");
-  if (txInput) {
-    txInput.value = "MB-REFUND-" + (booking.reference || booking.bookingId) + "-" + Date.now().toString().slice(-4);
-  }
-  const notesInput = document.getElementById("refundNotesInput");
-  if (notesInput) {
-    notesInput.value = `Đã duyệt hoàn tiền 100% (${refundAmt.toLocaleString("vi-VN")} đ) theo chính sách trong 24h`;
-  }
-
+  setText("refundModalBookingId", booking.bookingId || booking.reference);
+  setText("refundModalCustomer", booking.customer?.fullName || booking.customerName || "Khách Hàng");
+  setText("refundModalPhone", booking.customer?.phone || booking.customerPhone || "Chưa cập nhật");
+  setText("refundModalAmount", Number(booking.pricing?.total ?? booking.totalPrice ?? 0).toLocaleString("vi-VN") + " đ");
+  setText("refundModalBankInfo", "Đang tải thông tin tài khoản nhận hoàn...");
+  setText("refundQrContent", "");
+  if (qrStatus) qrStatus.textContent = "Đang tạo QR hoàn tiền...";
   const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
   modal.show();
-}
-
-async function handleConfirmRefundSubmit(e) {
-  e.preventDefault();
-  const bookingId = document.getElementById("refundModalTargetId").value;
-  const txRef = document.getElementById("refundTxRefInput").value.trim();
-  const notes = document.getElementById("refundNotesInput").value.trim();
-
-  if (!txRef) {
-    showAdminToast("Vui lòng nhập mã giao dịch hoàn tiền ngân hàng!", "warning");
+  if (typeof DeltaAPI === "undefined" || typeof DeltaAPI.adminGetRefundQr !== "function") {
+    if (qrStatus) qrStatus.textContent = "Không tải được API tạo QR hoàn tiền.";
     return;
   }
-
-  const bookings = [...AdminState.bookings];
-  const idx = bookings.findIndex(b => b.bookingId === bookingId || b.id === bookingId || b.reference === bookingId);
-  if (idx !== -1) {
-    const targetId = bookings[idx].id || bookingId;
-    const reasonText = `Admin duyệt hoàn tiền 100% [Mã GD: ${txRef} | ${notes || 'Chính sách 24h'}]`;
-
-    if (typeof DeltaAPI !== "undefined") {
-      if (typeof DeltaAPI.adminApproveRefund === "function") {
-        const apiRes = await DeltaAPI.adminApproveRefund(targetId, { refundReference: txRef, notes }).catch(() => null);
-        if (apiRes && !apiRes.success && !apiRes.isOffline) {
-          showAdminToast(apiRes.error || "Không thể xác nhận hoàn tiền trên máy chủ.", "error");
-          return;
-        }
-      } else if (typeof DeltaAPI.adminPatchBooking === "function") {
-        await DeltaAPI.adminPatchBooking(targetId, "REFUNDED", reasonText).catch(() => null);
-      }
-    }
-
-    bookings[idx].status = "ĐÃ HOÀN TIỀN";
-    bookings[idx].statusCode = "REFUNDED";
-    bookings[idx].cancellationReason = reasonText;
-    AdminState.bookings = bookings;
-
-    try {
-      const local = JSON.parse(localStorage.getItem("delta_customer_bookings") || "[]");
-      const lIdx = local.findIndex(b => b.id === targetId || b.reference === bookingId || b.bookingId === bookingId);
-      if (lIdx !== -1) {
-        local[lIdx].status = "REFUNDED";
-        local[lIdx].statusCode = "REFUNDED";
-        local[lIdx].cancellationReason = reasonText;
-        localStorage.setItem("delta_customer_bookings", JSON.stringify(local));
-      }
-    } catch (_) {}
-
-    addAuditLog("RECORD_REFUND", "Booking", bookingId, reasonText);
-    showAdminToast(`Đã duyệt & hoàn tiền 100% thành công cho đơn #${bookingId}!`, "success");
-
-    const modalEl = document.getElementById("adminRefundModal");
-    if (modalEl) {
-      bootstrap.Modal.getInstance(modalEl)?.hide();
-    }
-    await refreshAdminData();
-    renderCurrentTab();
+  const response = await DeltaAPI.adminGetRefundQr(booking.id || bookingId);
+  if (!response?.success || !response.data?.qrDataUrl) {
+    if (qrStatus) qrStatus.textContent = response?.error || "Không thể tạo QR hoàn tiền.";
+    setText("refundModalBankInfo", "Không tải được thông tin tài khoản nhận hoàn.");
+    return;
   }
+  const data = response.data;
+  setText("refundModalAmount", Number(data.amount || 0).toLocaleString("vi-VN") + " đ");
+  setText("refundModalBankInfo", `${data.bankName} · ${data.accountName} · ${data.accountNumber}`);
+  setText("refundQrContent", data.transferContent);
+  if (qrImage) {
+    qrImage.src = data.qrDataUrl;
+    qrImage.classList.remove("d-none");
+  }
+  if (qrStatus) qrStatus.textContent = "Quét QR bằng ứng dụng ngân hàng để chuyển khoản hoàn tiền.";
 }
 
 /**

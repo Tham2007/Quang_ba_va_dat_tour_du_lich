@@ -4,6 +4,7 @@
  * Directly interacts with Microsoft SQL Server on SmarterASP.NET
  */
 const mssql = require('mssql');
+const crypto = require("node:crypto");
 const { SQL_SERVER_CONFIG } = require("../config/env");
 
 let pool = null;
@@ -1269,9 +1270,21 @@ async function cancelBooking({ bookingRef, bookingId, scheduleId, seats = 1, use
   }
 }
 
-async function createRefundRequest({ bookingId, bookingRef, reason = "", bankInfo = "", userId }) {
+async function createRefundRequest({ bookingId, bookingRef, reason = "", bankInfo = {}, userId }) {
   const p = await getPool();
   if (!p) throw new Error("SQL Server is unavailable.");
+  const bank = bankInfo && typeof bankInfo === "object" ? bankInfo : {};
+  const bankBin = String(bank.bankBin || "").trim();
+  const bankName = String(bank.bankName || "").trim();
+  const accountNumber = String(bank.accountNumber || "").replace(/\s+/g, "");
+  const accountName = String(bank.accountName || "").trim();
+  if (!/^\d{6}$/.test(bankBin) || !bankName || bankName.length > 100 ||
+      !/^[A-Za-z0-9]{4,19}$/.test(accountNumber) || !accountName || accountName.length > 70) {
+    const error = new Error("Vui lòng cung cấp ngân hàng, số tài khoản và tên chủ tài khoản nhận hoàn hợp lệ.");
+    error.code = "REFUND_BANK_DETAILS_REQUIRED";
+    throw error;
+  }
+  const refundReference = `RF${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
   const req = p.request();
   req.input("bookingId", mssql.NVarChar(100), String(bookingId || ""));
   req.input("bookingRef", mssql.VarChar(30), bookingRef || null);
@@ -1291,24 +1304,31 @@ async function createRefundRequest({ bookingId, bookingRef, reason = "", bankInf
   refundReq.input("MaDatTour", mssql.Int, booking.MaDatTour);
   refundReq.input("MaNguoiDung", mssql.Int, Number(userId));
   refundReq.input("LyDo", mssql.NVarChar(1000), String(reason || "Khách yêu cầu hoàn tiền"));
-  refundReq.input("ThongTinNganHang", mssql.NVarChar(500), String(bankInfo || ""));
+  refundReq.input("ThongTinNganHang", mssql.NVarChar(500), `${bankName} · ${accountNumber} · ${accountName}`);
+  refundReq.input("BankBin", mssql.VarChar(6), bankBin);
+  refundReq.input("BankName", mssql.NVarChar(100), bankName);
+  refundReq.input("AccountNumber", mssql.VarChar(19), accountNumber);
+  refundReq.input("AccountName", mssql.NVarChar(70), accountName);
+  refundReq.input("RefundReference", mssql.VarChar(30), refundReference);
   refundReq.output("MaYeuCauMoi", mssql.BigInt);
   const result = await refundReq.execute("dbo.sp_TaoYeuCauHoanTien");
-  return { success: true, requestId: result.output.MaYeuCauMoi };
+  return { success: true, requestId: result.output.MaYeuCauMoi, refundReference };
 }
 
-async function approveRefund({ bookingId, bookingRef, refundReference, amount, notes = "", userId }) {
+async function approveRefund({ bookingId, bookingRef, requestId = null, refundReference, amount, notes = "", userId }) {
   const p = await getPool();
   if (!p) throw new Error("SQL Server is unavailable.");
   const req = p.request();
   req.input("bookingId", mssql.NVarChar(100), String(bookingId || ""));
   req.input("bookingRef", mssql.VarChar(30), bookingRef || null);
+  req.input("requestId", mssql.Int, requestId == null ? null : Number(requestId));
   const result = await req.query(`
     SELECT TOP (1) b.MaDatTour, r.MaYeuCau
     FROM dbo.DATTOUR AS b
     JOIN dbo.YEUCAU_HOANTIEN_DOILICH AS r ON r.MaDatTour = b.MaDatTour
     WHERE (b.BookingId = @bookingId OR b.Reference = @bookingId
        OR (@bookingRef IS NOT NULL AND b.Reference = @bookingRef))
+      AND (@requestId IS NULL OR r.MaYeuCau = @requestId)
       AND r.LoaiYeuCau = N'HOAN_TIEN' AND r.TrangThai = N'CHO_DUYET'
     ORDER BY r.NgayTao DESC
   `);
@@ -1316,7 +1336,7 @@ async function approveRefund({ bookingId, bookingRef, refundReference, amount, n
   if (!pending) throw new Error("Không tìm thấy yêu cầu hoàn tiền đang chờ duyệt.");
   const approveReq = p.request();
   approveReq.input("MaYeuCau", mssql.BigInt, pending.MaYeuCau);
-  approveReq.input("MaNguoiXuLy", mssql.Int, Number(userId));
+  approveReq.input("MaNguoiXuLy", mssql.Int, Number(userId) || null);
   approveReq.input("MaGiaoDichHoan", mssql.VarChar(100), String(refundReference));
   approveReq.input("GhiChu", mssql.NVarChar(1000), String(notes || ""));
   approveReq.input("SoTienHoan", mssql.Decimal(18, 2), amount == null ? null : Number(amount));

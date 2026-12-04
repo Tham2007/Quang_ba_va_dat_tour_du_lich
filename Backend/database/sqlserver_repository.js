@@ -506,6 +506,58 @@ async function updatePaymentEvidence(identifier, evidence) {
   return result.rowsAffected[0] > 0;
 }
 
+function refundFromRow(row) {
+  if (!row) return null;
+  return {
+    request_id: Number(row.MaYeuCau),
+    booking_id: row.BookingId || String(row.MaDatTour),
+    booking_reference: row.Reference,
+    user_id: String(row.MaNguoiDung),
+    amount: Number(row.SoTienYeuCauHoan || 0),
+    status: row.TrangThai,
+    bank_bin: row.BankBin || "",
+    bank_name: row.BankName || "",
+    account_number: row.AccountNumber || "",
+    account_name: row.AccountName || "",
+    refund_reference: row.RefundReference || "",
+    transaction_id: row.MaGiaoDichHoan || null
+  };
+}
+
+async function getRefundByReference(refundReference) {
+  const req = (await getPool()).request();
+  req.input("refundReference", mssql.VarChar(30), String(refundReference || ""));
+  const result = await req.query(`
+    SELECT TOP (1) r.MaYeuCau, r.MaDatTour, r.MaNguoiDung, r.SoTienYeuCauHoan,
+           r.TrangThai, r.BankBin, r.BankName, r.AccountNumber, r.AccountName,
+           r.RefundReference, b.BookingId, b.Reference, h.MaGiaoDichHoan
+    FROM dbo.YEUCAU_HOANTIEN_DOILICH AS r
+    JOIN dbo.DATTOUR AS b ON b.MaDatTour = r.MaDatTour
+    LEFT JOIN dbo.HOANTIEN AS h ON h.MaYeuCau = r.MaYeuCau AND h.TrangThai = N'DA_HOAN'
+    WHERE r.RefundReference = @refundReference AND r.LoaiYeuCau = N'HOAN_TIEN'
+    ORDER BY r.NgayTao DESC
+  `);
+  return refundFromRow(result.recordset[0]);
+}
+
+async function getPendingRefundByBooking(identifier) {
+  const req = (await getPool()).request();
+  req.input("identifier", mssql.NVarChar(100), String(identifier || ""));
+  const result = await req.query(`
+    SELECT TOP (1) r.MaYeuCau, r.MaDatTour, r.MaNguoiDung, r.SoTienYeuCauHoan,
+           r.TrangThai, r.BankBin, r.BankName, r.AccountNumber, r.AccountName,
+           r.RefundReference, b.BookingId, b.Reference, h.MaGiaoDichHoan
+    FROM dbo.YEUCAU_HOANTIEN_DOILICH AS r
+    JOIN dbo.DATTOUR AS b ON b.MaDatTour = r.MaDatTour
+    LEFT JOIN dbo.HOANTIEN AS h ON h.MaYeuCau = r.MaYeuCau AND h.TrangThai = N'DA_HOAN'
+    WHERE (b.BookingId = @identifier OR b.Reference = @identifier
+       OR b.MaDatTour = TRY_CONVERT(INT, @identifier))
+      AND r.LoaiYeuCau = N'HOAN_TIEN' AND r.TrangThai = N'CHO_DUYET'
+    ORDER BY r.NgayTao DESC
+  `);
+  return refundFromRow(result.recordset[0]);
+}
+
 async function updateUser(userId, { fullName, phone, passwordHash, active } = {}) {
   const req = (await getPool()).request();
   req.input("id", mssql.Int, Number(userId));
@@ -667,6 +719,8 @@ module.exports = {
   getBookingByIdempotency,
   listBookings,
   updatePaymentEvidence,
+  getRefundByReference,
+  getPendingRefundByBooking,
   updateUser,
   createUser,
   listFavorites,

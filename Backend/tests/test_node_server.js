@@ -18,6 +18,9 @@ const { createAuthRouter } = require("../modules/auth/auth.routes");
 const authMiddleware = require("../middleware/auth");
 const voucherService = require("../modules/voucher/voucher.service");
 const { SQL_SERVER_CONFIG } = require("../config/env");
+const { createVietQrRefundUrl } = require("../modules/payment/vietqr-refund");
+const { handleSepayWebhook } = require("../modules/payment/payment.routes");
+const { setMailTransportForTest } = require("../utils/mailer");
 
 function read(relativePath) {
   return fs.readFileSync(path.join(root, relativePath), "utf8");
@@ -70,6 +73,151 @@ async function runTests() {
     assert.match(programmability, /sys\.sp_getapplock/);
     assert.match(programmability, /@ExpiresAt <= SYSUTCDATETIME\(\)[\s\S]*THROW 51028/);
     assert.match(programmability, /PAYMENT_EXPIRED: quá thời hạn thanh toán 15 phút/);
+  });
+  check("Refund requests persist structured recipient details and a unique transfer reference", () => {
+    for (const column of ["BankBin", "BankName", "AccountNumber", "AccountName", "RefundReference"]) {
+      assert.match(schema, new RegExp(`ADD ${column}\\b`));
+      assert.match(programmability, new RegExp(`@${column}\\b`));
+    }
+    assert.match(schema, /UX_YEUCAU_RefundReference/);
+    assert.match(programmability, /INSERT INTO dbo\.YEUCAU_HOANTIEN_DOILICH[\s\S]*BankBin, BankName, AccountNumber, AccountName, RefundReference/);
+  });
+  check("Refund VietQR contains validated bank/account/amount and exact webhook memo", () => {
+    const qrUrl = new URL(createVietQrRefundUrl({
+      bankBin: "970422",
+      accountNumber: "1234567890",
+      accountName: "NGUYEN VAN A",
+      amount: 1250000,
+      reference: "REFUND RF0123456789ABCDEF"
+    }));
+    assert.equal(qrUrl.hostname, "img.vietqr.io");
+    assert.equal(qrUrl.pathname, "/image/970422-1234567890-compact2.png");
+    assert.equal(qrUrl.searchParams.get("amount"), "1250000");
+    assert.equal(qrUrl.searchParams.get("addInfo"), "REFUND RF0123456789ABCDEF");
+    assert.throws(() => createVietQrRefundUrl({
+      bankBin: "bad",
+      accountNumber: "1234567890",
+      accountName: "NGUYEN VAN A",
+      amount: 1250000,
+      reference: "REFUND RF0123456789ABCDEF"
+    }), /BIN/);
+  });
+  check("SePay outgoing refund webhook checks account, reference, amount and idempotency before confirming", () => {
+    const paymentRoutes = read("modules/payment/payment.routes.js");
+    assert.match(paymentRoutes, /handleOutgoingRefundWebhook/);
+    assert.match(paymentRoutes, /transferType === "out"/);
+    assert.match(paymentRoutes, /repository\.getRefundByReference/);
+    assert.match(paymentRoutes, /amount !== refund\.amount/);
+    assert.match(paymentRoutes, /refund\.transaction_id === transactionId/);
+    assert.match(paymentRoutes, /sqlServerService\.approveRefund/);
+    assert.match(paymentRoutes, /configuredApiKey/);
+  });
+  {
+    const savedApiKey = process.env.SEPAY_API_KEY;
+    const savedAccountNumber = process.env.SEPAY_ACCOUNT_NUMBER;
+    const originalGetRefund = repository.getRefundByReference;
+    const originalGetBooking = repository.getBookingById;
+    const originalWriteAudit = repository.writeAudit;
+    const originalApproveRefund = sqlServerService.approveRefund;
+    const refundRecord = {
+      request_id: 73,
+      booking_id: "booking-refund-test",
+      booking_reference: "BK12345678",
+      amount: 1250000,
+      status: "CHO_DUYET",
+      refund_reference: "RF0123456789ABCDEF",
+      transaction_id: null
+    };
+    const bookingRecord = {
+      id: refundRecord.booking_id,
+      reference: refundRecord.booking_reference,
+      status: "REFUNDED",
+      total_price: refundRecord.amount,
+      subtotal_price: refundRecord.amount,
+      discount_amount: 0,
+      adults: 1,
+      children: 0,
+      infants: 0,
+      seats_held: 1,
+      unit_price: refundRecord.amount,
+      user_id: "44"
+    };
+    let approvedRefund = null;
+    const respond = () => ({
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    });
+    const webhookRequest = overrides => ({
+      headers: { authorization: "Apikey refund-webhook-test" },
+      body: {
+        id: "TX-REFUND-73",
+        accountNumber: "0325536936",
+        content: "REFUND RF0123456789ABCDEF",
+        transferType: "out",
+        transferAmount: refundRecord.amount,
+        ...overrides
+      }
+    });
+    try {
+      process.env.SEPAY_API_KEY = "refund-webhook-test";
+      process.env.SEPAY_ACCOUNT_NUMBER = "0325536936";
+      repository.getRefundByReference = async () => ({ ...refundRecord });
+      repository.getBookingById = async () => bookingRecord;
+      repository.writeAudit = async () => ({ success: true });
+      sqlServerService.approveRefund = async args => { approvedRefund = args; };
+      setMailTransportForTest({ sendMail: async () => ({ messageId: "refund-test" }) });
+
+      const wrongAmountResponse = respond();
+      await handleSepayWebhook(webhookRequest({ transferAmount: refundRecord.amount - 1 }), wrongAmountResponse);
+      assert.equal(wrongAmountResponse.body.success, false);
+      assert.equal(approvedRefund, null);
+
+      const wrongAccountResponse = respond();
+      await handleSepayWebhook(webhookRequest({ accountNumber: "0000000000" }), wrongAccountResponse);
+      assert.equal(wrongAccountResponse.body.success, false);
+      assert.equal(approvedRefund, null);
+
+      const validResponse = respond();
+      await handleSepayWebhook(webhookRequest(), validResponse);
+      assert.equal(validResponse.body.success, true);
+      assert.equal(approvedRefund.requestId, refundRecord.request_id);
+      assert.equal(approvedRefund.refundReference, "TX-REFUND-73");
+      assert.equal(validResponse.body.refundTransactionId, "TX-REFUND-73");
+
+      refundRecord.status = "DA_DUYET";
+      refundRecord.transaction_id = "TX-REFUND-73";
+      const duplicateResponse = respond();
+      await handleSepayWebhook(webhookRequest(), duplicateResponse);
+      assert.equal(duplicateResponse.body.success, true);
+      assert.match(duplicateResponse.body.message, /đã được xử lý trước đó/);
+
+      passed++;
+      console.log("[PASS] SePay refund webhook rejects wrong amount/account and confirms valid transfer idempotently");
+    } finally {
+      process.env.SEPAY_API_KEY = savedApiKey;
+      process.env.SEPAY_ACCOUNT_NUMBER = savedAccountNumber;
+      repository.getRefundByReference = originalGetRefund;
+      repository.getBookingById = originalGetBooking;
+      repository.writeAudit = originalWriteAudit;
+      sqlServerService.approveRefund = originalApproveRefund;
+      setMailTransportForTest(null);
+    }
+  }
+  check("Customer cancellation sends structured bank details; admin only receives QR flow", () => {
+    const bookingRoutes = read("modules/booking/booking.routes.js");
+    const adminRoutes = read("modules/admin/admin.routes.js");
+    const customerPage = read("../Frontend/my-bookings.html");
+    const adminPage = read("../Frontend/admin.html");
+    const adminScript = read("../Frontend/modules/admin/admin.js");
+    assert.match(bookingRoutes, /bankInfo: refundBank/);
+    assert.match(adminRoutes, /\/api\/v1\/admin\/bookings\/:booking_id\/refund-qr/);
+    assert.match(adminRoutes, /Chỉ webhook SePay xác nhận được giao dịch hoàn tiền/);
+    assert.match(customerPage, /Webhook SePay chỉ báo tài khoản Delta Travel nhận tiền/);
+    assert.match(adminPage, /adminBookingRefundModal/);
+    assert.match(adminScript, /adminGetRefundQr/);
+    assert.doesNotMatch(adminScript, /openApproveRefundModal/);
   });
   const completePool = {
     request: () => ({

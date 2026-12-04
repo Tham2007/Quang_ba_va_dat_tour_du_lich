@@ -50,14 +50,19 @@ function getMailTransport() {
 }
 
 function buildBookingConfirmationEmail({ booking, schedule = null, eventType = "CREATED" }) {
-  const isPaid = eventType === "PAID" || booking.paid || ["PAID", "CONFIRMED", "COMPLETED"].includes(booking.status);
+  const isRefunded = eventType === "REFUNDED";
+  const isPaid = !isRefunded && (eventType === "PAID" || booking.paid || ["PAID", "CONFIRMED", "COMPLETED"].includes(booking.status));
   const departureText = schedule?.departure_at
     ? new Date(schedule.departure_at).toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })
     : "Theo lịch đã chọn";
-  const statusLabel = isPaid ? "ĐÃ THANH TOÁN & XÁC NHẬN VÉ" : "ĐÃ TIẾP NHẬN ĐƠN — CHỜ THANH TOÁN";
-  const subject = isPaid
-    ? `[Delta Travel] Xác nhận thanh toán & Vé điện tử #${booking.reference}`
-    : `[Delta Travel] Xác nhận đặt tour #${booking.reference} - ${booking.tourTitle}`;
+  const statusLabel = isRefunded
+    ? "ĐÃ HOÀN TIỀN"
+    : (isPaid ? "ĐÃ THANH TOÁN & XÁC NHẬN VÉ" : "ĐÃ TIẾP NHẬN ĐƠN — CHỜ THANH TOÁN");
+  const subject = isRefunded
+    ? `[Delta Travel] Xác nhận hoàn tiền #${booking.reference}`
+    : (isPaid
+      ? `[Delta Travel] Xác nhận thanh toán & Vé điện tử #${booking.reference}`
+      : `[Delta Travel] Xác nhận đặt tour #${booking.reference} - ${booking.tourTitle}`);
 
   const guestSummary = `${booking.adults} người lớn` +
     (booking.children > 0 ? `, ${booking.children} trẻ em` : "") +
@@ -70,9 +75,11 @@ function buildBookingConfirmationEmail({ booking, schedule = null, eventType = "
   const text = [
     `Xin chào ${booking.customerName},`,
     "",
-    isPaid
-      ? `Delta Travel xác nhận đã nhận thanh toán cho đơn đặt tour #${booking.reference}.`
-      : `Cảm ơn bạn đã đặt tour tại Delta Travel! Đơn hàng #${booking.reference} của bạn đã được ghi nhận.`,
+    isRefunded
+      ? `Delta Travel xác nhận đã hoàn tiền cho đơn đặt tour #${booking.reference}.`
+      : (isPaid
+        ? `Delta Travel xác nhận đã nhận thanh toán cho đơn đặt tour #${booking.reference}.`
+        : `Cảm ơn bạn đã đặt tour tại Delta Travel! Đơn hàng #${booking.reference} của bạn đã được ghi nhận.`),
     "",
     "THÔNG TIN CHUYẾN ĐI:",
     `- Mã đặt chỗ: ${booking.reference}`,
@@ -82,6 +89,7 @@ function buildBookingConfirmationEmail({ booking, schedule = null, eventType = "
     `- Số lượng khách: ${guestSummary} (${booking.seats} chỗ)`,
     `- Tạm tính: ${formatVndServer(booking.subtotalPrice)}${discountLine}`,
     `- Tổng thanh toán: ${formatVndServer(booking.totalPrice)}`,
+    isRefunded ? `- Mã giao dịch hoàn tiền: ${booking.refundTransactionId || "Đã xác nhận qua SePay"}` : "",
     booking.paymentEvidence ? `- Mã giao dịch: ${booking.paymentEvidence}` : "",
     "",
     "Quý khách có thể xem chi tiết vé điện tử tại mục Đơn của tôi trên website Delta Travel.",
@@ -92,13 +100,15 @@ function buildBookingConfirmationEmail({ booking, schedule = null, eventType = "
   <div style="font-family:Arial,Helvetica,sans-serif;max-width:620px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;color:#0f172a">
     <div style="background:linear-gradient(135deg,#0f4c5c,#0f766e);padding:22px 24px;color:#ffffff">
       <div style="font-size:12px;letter-spacing:1.2px;text-transform:uppercase;opacity:0.9">Delta Travel E-Ticket</div>
-      <h2 style="margin:6px 0 0;font-size:20px">${escapeHtmlServer(isPaid ? "Xác nhận thanh toán thành công" : "Xác nhận đặt tour thành công")}</h2>
+      <h2 style="margin:6px 0 0;font-size:20px">${escapeHtmlServer(isRefunded ? "Xác nhận hoàn tiền thành công" : (isPaid ? "Xác nhận thanh toán thành công" : "Xác nhận đặt tour thành công"))}</h2>
     </div>
     <div style="padding:22px 24px;background:#ffffff">
       <p style="margin-top:0">Xin chào <strong>${escapeHtmlServer(booking.customerName)}</strong>,</p>
-      <p>${isPaid
-        ? `Chúng tôi đã xác nhận thanh toán cho đơn đặt tour <strong>#${escapeHtmlServer(booking.reference)}</strong>.`
-        : `Đơn đặt tour <strong>#${escapeHtmlServer(booking.reference)}</strong> của bạn đã được giữ chỗ thành công.`}</p>
+      <p>${isRefunded
+        ? `Chúng tôi đã xác nhận hoàn tiền cho đơn đặt tour <strong>#${escapeHtmlServer(booking.reference)}</strong>.`
+        : (isPaid
+          ? `Chúng tôi đã xác nhận thanh toán cho đơn đặt tour <strong>#${escapeHtmlServer(booking.reference)}</strong>.`
+          : `Đơn đặt tour <strong>#${escapeHtmlServer(booking.reference)}</strong> của bạn đã được giữ chỗ thành công.`)}</p>
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin:16px 0">
         <div><strong>Mã đặt chỗ:</strong> ${escapeHtmlServer(booking.reference)}</div>
         <div style="margin-top:6px"><strong>Trạng thái:</strong> <span style="color:${isPaid ? "#059669" : "#b45309"};font-weight:bold">${escapeHtmlServer(statusLabel)}</span></div>
@@ -108,6 +118,7 @@ function buildBookingConfirmationEmail({ booking, schedule = null, eventType = "
         ${booking.discountAmount > 0 ? `<div style="margin-top:6px;color:#059669"><strong>Ưu đãi (${escapeHtmlServer(booking.voucherCode || "Voucher")}):</strong> -${escapeHtmlServer(formatVndServer(booking.discountAmount))}</div>` : ""}
         <div style="margin-top:8px;font-size:16px"><strong>Tổng thanh toán:</strong> <span style="color:#b45309">${escapeHtmlServer(formatVndServer(booking.totalPrice))}</span></div>
         ${booking.paymentEvidence ? `<div style="margin-top:6px"><strong>Mã giao dịch:</strong> ${escapeHtmlServer(booking.paymentEvidence)}</div>` : ""}
+        ${isRefunded ? `<div style="margin-top:6px"><strong>Mã giao dịch hoàn:</strong> ${escapeHtmlServer(booking.refundTransactionId || "Đã xác nhận qua SePay")}</div>` : ""}
       </div>
       <p style="font-size:13px;color:#475569;margin-bottom:0">Trân trọng,<br/><strong>Delta Travel</strong> — Hotline 1900 6688</p>
     </div>

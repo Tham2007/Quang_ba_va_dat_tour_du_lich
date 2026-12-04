@@ -30,15 +30,16 @@ Nghiệp vụ thanh toán được tách thành mô-đun riêng ở cả hai ph�
 
 Hàm `handleSepayWebhook` lắng nghe tại `POST /api/v1/webhooks/sepay` (và các alias `/hooks/sepay-payment`, `/api/sepay`, `/webhooks/sepay`, `/webhook`, `POST /`):
 
-1. **Xác thực:** Kiểm tra header `Authorization` (`Apikey` / `Bearer`), `X-API-Key`, chữ ký HMAC-SHA256 (`X-Sepay-Signature`) hoặc khớp đúng số tài khoản `0325536936`.
-2. **Lọc giao dịch:** Bỏ qua giao dịch tiền ra (`transferType === "out"`).
-3. **Bóc tách mã đơn:** Tìm mã `BK...` trong nội dung giao dịch; chỉ đối soát đơn lưu trong SQL Server.
-4. **Ghi nhận bền vững:** Stored procedure SQL Server kiểm tra số tiền, ghi `dbo.THANHTOAN`, cập nhật `dbo.DATTOUR` và ghi audit; sau đó backend gửi email xác nhận.
+1. **Xác thực:** Bắt buộc cấu hình `SEPAY_API_KEY`; webhook phải gửi khóa qua header `Authorization` (`Apikey`/`Bearer`) hoặc chữ ký HMAC-SHA256. `SEPAY_ACCOUNT_NUMBER` xác định tài khoản Delta Travel cần đối soát.
+2. **Thanh toán vào:** Chỉ giao dịch `transferType=in` đúng tài khoản nhận, đúng mã đơn `BK...` và khớp tổng tiền mới được ghi nhận vào SQL Server.
+3. **Hoàn tiền ra:** Admin mở QR từ yêu cầu `REFUND_PENDING`; QR mang nội dung `REFUND RF...`. Chỉ webhook `transferType=out` đúng tài khoản Delta Travel, mã yêu cầu, mã giao dịch SePay và số tiền mới gọi procedure xác nhận hoàn.
+4. **Ghi nhận bền vững:** SQL Server lưu riêng ngân hàng/BIN/STK/tên người nhận, mã yêu cầu hoàn duy nhất, giao dịch hoàn, cập nhật `dbo.HOANTIEN`, `dbo.THANHTOAN` và trạng thái đơn; webhook lặp cùng mã giao dịch được xử lý idempotent.
 
 ---
 
 ## 4. Xác nhận thủ công & Hoàn tiền
 
 - **Admin xác nhận thanh toán tay:** `POST /api/v1/admin/bookings/:booking_id/confirm-payment` (trong `Backend/modules/admin/admin.routes.js`).
-- **Khách hàng hủy đơn (trong 24h):** `POST /api/v1/bookings/:booking_id/cancel`; đơn đã thanh toán tạo yêu cầu trong `dbo.YEUCAU_HOANTIEN_DOILICH`.
-- **Admin duyệt hoàn tiền:** `POST /api/v1/admin/bookings/:booking_id/approve-refund`; stored procedure tạo giao dịch trong `dbo.HOANTIEN`, cập nhật `dbo.THANHTOAN` và trạng thái yêu cầu.
+- **Khách hàng hủy đơn đã thanh toán (trong 24h):** `POST /api/v1/bookings/:booking_id/cancel`; gửi `refundBank` có `bankBin`, `bankName`, `accountNumber`, `accountName`. Thông tin này là tài khoản nhận hoàn do khách chọn: webhook thanh toán vào của SePay chỉ báo tài khoản Delta Travel nhận tiền, không cung cấp tài khoản người chuyển.
+- **Admin tạo QR:** `GET /api/v1/admin/bookings/:booking_id/refund-qr`; QR chuyển tiền tới tài khoản khách và chỉ hiển thị với admin.
+- **Xác nhận hoàn:** `POST /api/v1/admin/bookings/:booking_id/approve-refund` không xác nhận giao dịch thủ công. SQL Server chỉ chuyển sang `REFUNDED` sau webhook SePay tiền ra hợp lệ; không cấu hình sự kiện tiền ra thì phải đối soát ngoài hệ thống và không đánh dấu đã hoàn.

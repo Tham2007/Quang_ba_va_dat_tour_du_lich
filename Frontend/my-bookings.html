@@ -431,6 +431,41 @@
     </div>
   </main>
 
+  <div class="modal fade" id="refundBankModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <form class="modal-content" id="refundBankForm">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold">Tài khoản nhận hoàn tiền</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Đóng"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small text-muted">Webhook SePay chỉ báo tài khoản Delta Travel nhận tiền, không cung cấp tài khoản người chuyển. Nhập tài khoản muốn nhận hoàn để admin tạo QR chuyển khoản.</p>
+          <label class="form-label fw-semibold" for="refundBankBin">Ngân hàng</label>
+          <select class="form-select mb-3" id="refundBankBin" required>
+            <option value="970422" data-bank-name="MBBank">MBBank</option>
+            <option value="970415" data-bank-name="VietinBank">VietinBank</option>
+            <option value="970436" data-bank-name="Vietcombank">Vietcombank</option>
+            <option value="970418" data-bank-name="BIDV">BIDV</option>
+            <option value="970405" data-bank-name="Agribank">Agribank</option>
+            <option value="970407" data-bank-name="Techcombank">Techcombank</option>
+            <option value="970416" data-bank-name="ACB">ACB</option>
+            <option value="970423" data-bank-name="TPBank">TPBank</option>
+            <option value="970432" data-bank-name="VPBank">VPBank</option>
+            <option value="970403" data-bank-name="Sacombank">Sacombank</option>
+          </select>
+          <label class="form-label fw-semibold" for="refundAccountNumber">Số tài khoản</label>
+          <input class="form-control mb-3" id="refundAccountNumber" autocomplete="off" minlength="4" maxlength="19" pattern="[A-Za-z0-9]{4,19}" required>
+          <label class="form-label fw-semibold" for="refundAccountName">Tên chủ tài khoản</label>
+          <input class="form-control" id="refundAccountName" autocomplete="name" maxlength="70" required>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-light" data-bs-dismiss="modal">Quay lại</button>
+          <button type="submit" class="btn btn-danger fw-bold">Gửi yêu cầu hủy &amp; hoàn tiền</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="modules/core/api.js"></script>
   <script src="modules/payment/vietqr-service.js"></script>
   <script>
@@ -440,6 +475,40 @@
 
     function formatVND(amount) {
       return Number(amount || 0).toLocaleString("vi-VN") + " đ";
+    }
+
+    function collectRefundBankDetails() {
+      return new Promise(resolve => {
+        const modalEl = document.getElementById("refundBankModal");
+        const form = document.getElementById("refundBankForm");
+        const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+        let settled = false;
+        const finish = value => {
+          if (settled) return;
+          settled = true;
+          form.removeEventListener("submit", onSubmit);
+          modalEl.removeEventListener("hidden.bs.modal", onHidden);
+          resolve(value);
+        };
+        const onSubmit = event => {
+          event.preventDefault();
+          if (!form.reportValidity()) return;
+          const bankSelect = document.getElementById("refundBankBin");
+          const bankOption = bankSelect.options[bankSelect.selectedIndex];
+          const bank = {
+            bankBin: bankSelect.value,
+            bankName: bankOption.dataset.bankName,
+            accountNumber: document.getElementById("refundAccountNumber").value.trim(),
+            accountName: document.getElementById("refundAccountName").value.trim().toUpperCase()
+          };
+          finish(bank);
+          modal.hide();
+        };
+        const onHidden = () => finish(null);
+        form.addEventListener("submit", onSubmit);
+        modalEl.addEventListener("hidden.bs.modal", onHidden);
+        modal.show();
+      });
     }
 
     async function loadBookings() {
@@ -784,7 +853,7 @@
         Boolean(target.paymentEvidence || target.payment_evidence)
       );
 
-      let bankInfo = "";
+      let refundBank = null;
       if (isPaid) {
         const confirmTitle = isEn ? "24h Cancellation & 100% Refund Policy" : "Chính Sách Hủy Đơn Trong 24h & Hoàn Tiền 100%";
         const confirmMsg = isEn
@@ -800,14 +869,8 @@
           : confirm(confirmMsg);
         if (!confirmed) return;
 
-        const defaultBankNote = target.customerPhone ? `STK SĐT: ${target.customerPhone}` : "";
-        const promptBank = prompt(
-          isEn
-            ? "Please enter your Bank Name, Account Number and Account Holder for the 100% refund (e.g. MBBank - 0325536936 - LE VAN AN):"
-            : "Vui lòng nhập Tên Ngân Hàng, Số Tài Khoản và Tên Chủ Thẻ để Delta Travel chuyển khoản hoàn tiền 100% (Ví dụ: MBBank - 0325536936 - LE VAN AN):",
-          defaultBankNote
-        );
-        bankInfo = (promptBank && promptBank.trim()) ? promptBank.trim() : "Chuyển khoản theo số điện thoại / STK gốc";
+        refundBank = await collectRefundBankDetails();
+        if (!refundBank) return;
       } else {
         const confirmed = typeof showAppConfirm === "function"
           ? await showAppConfirm(
@@ -821,12 +884,10 @@
 
       try {
         let newStatus = isPaid ? "REFUND_PENDING" : "CANCELLED";
-        let reasonNote = isPaid
-          ? `Khách hủy trong 24h - Yêu cầu hoàn tiền 100% [STK: ${bankInfo}]`
-          : "Khách hàng yêu cầu hủy trực tuyến";
+        let reasonNote = isPaid ? "Khách hủy trong 24h - Yêu cầu hoàn tiền 100%" : "Khách hàng yêu cầu hủy trực tuyến";
 
         if (typeof DeltaAPI !== "undefined" && DeltaAPI.cancelBooking) {
-          const apiRes = await DeltaAPI.cancelBooking(id, "Khách hàng yêu cầu hủy trong 24h", bankInfo);
+          const apiRes = await DeltaAPI.cancelBooking(id, "Khách hàng yêu cầu hủy trong 24h", refundBank);
           if (apiRes && apiRes.success) {
             newStatus = apiRes.data?.status || newStatus;
             if (apiRes.data?.cancellationReason) {

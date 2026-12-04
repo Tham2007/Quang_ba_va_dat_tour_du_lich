@@ -16,6 +16,7 @@ const {
 } = require("../../utils/formatters");
 const { sendBookingEmailNotification } = require("../../utils/mailer");
 const { requireAdmin } = require("../../middleware/auth");
+const { createVietQrRefundUrl } = require("../payment/vietqr-refund");
 
 function parseJson(value) {
   if (!value) return {};
@@ -381,6 +382,37 @@ function createAdminRouter() {
     }
   });
 
+  router.get("/api/v1/admin/bookings/:booking_id/refund-qr", requireAdmin, async (req, res) => {
+    try {
+      const booking = await repository.getBookingById(req.params.booking_id);
+      if (!booking) return res.status(404).json({ detail: "Không tìm thấy đơn." });
+      if (booking.status !== "REFUND_PENDING") {
+        return res.status(409).json({ detail: "Đơn không có yêu cầu hoàn tiền đang chờ xử lý." });
+      }
+      const refund = await repository.getPendingRefundByBooking(booking.id);
+      if (!refund) return res.status(409).json({ detail: "Không tìm thấy yêu cầu hoàn tiền đang chờ xử lý." });
+      const transferContent = `REFUND ${refund.refund_reference}`;
+      const qrDataUrl = createVietQrRefundUrl({
+        bankBin: refund.bank_bin,
+        accountNumber: refund.account_number,
+        accountName: refund.account_name,
+        amount: refund.amount,
+        reference: transferContent
+      });
+      res.json({
+        qrDataUrl,
+        amount: refund.amount,
+        transferContent,
+        refundReference: refund.refund_reference,
+        bankName: refund.bank_name,
+        accountNumber: refund.account_number,
+        accountName: refund.account_name
+      });
+    } catch (error) {
+      res.status(503).json({ detail: "Không thể tạo QR hoàn tiền từ SQL Server: " + error.message });
+    }
+  });
+
   router.patch("/api/v1/admin/bookings/:booking_id", requireAdmin, async (req, res) => {
     const { status, reason } = req.body || {};
     const allowed = new Set(["PENDING_PAYMENT", "PAID", "CONFIRMED", "COMPLETED", "CANCELLED"]);
@@ -388,6 +420,9 @@ function createAdminRouter() {
     try {
       const booking = await repository.getBookingById(req.params.booking_id);
       if (!booking) return res.status(404).json({ detail: "Không tìm thấy đơn." });
+      if (booking.status === "REFUND_PENDING" || booking.status === "REFUNDED") {
+        return res.status(409).json({ detail: "Đơn đang chờ hoàn hoặc đã hoàn tiền; không thể đổi trạng thái tại đây." });
+      }
       let updated;
       if (status === "CANCELLED") {
         await sqlServerService.cancelBooking({
@@ -421,26 +456,7 @@ function createAdminRouter() {
   });
 
   router.post("/api/v1/admin/bookings/:booking_id/approve-refund", requireAdmin, async (req, res) => {
-    const { refundReference = "", notes = "", transaction_code = "", note = "" } = req.body || {};
-    try {
-      const booking = await repository.getBookingById(req.params.booking_id);
-      if (!booking) return res.status(404).json({ detail: "Không tìm thấy đơn." });
-      const reference = String(refundReference || transaction_code || `REFUND-${Date.now()}`).trim();
-      const noteText = String(notes || note || "Yêu cầu hoàn tiền đã được duyệt.").trim();
-      await sqlServerService.approveRefund({
-        bookingId: booking.id,
-        bookingRef: booking.reference,
-        refundReference: reference,
-        amount: booking.total_price,
-        notes: noteText,
-        userId: req.user.id
-      });
-      const updated = await repository.getBookingById(booking.id);
-      await audit(req.user.id, "BOOKING_REFUND_APPROVED", booking.id, { refundReference: reference, notes: noteText });
-      res.json({ success: true, ...bookingDict(updated), status: "REFUNDED", message: "Đã duyệt yêu cầu và ghi nhận giao dịch hoàn tiền." });
-    } catch (error) {
-      res.status(409).json({ detail: "Không thể duyệt hoàn tiền trong SQL Server: " + error.message });
-    }
+    return res.status(409).json({ detail: "Chỉ webhook SePay xác nhận được giao dịch hoàn tiền sau khi nhận giao dịch tiền ra hợp lệ." });
   });
 
   router.post("/api/v1/admin/bookings/:booking_id/confirm-payment", requireAdmin, async (req, res) => {
@@ -448,6 +464,9 @@ function createAdminRouter() {
     try {
       const booking = await repository.getBookingById(req.params.booking_id);
       if (!booking) return res.status(404).json({ detail: "Không tìm thấy đơn." });
+      if (!["PENDING_PAYMENT", "PAID"].includes(booking.status)) {
+        return res.status(409).json({ detail: "Đơn đã hủy, đang hoàn tiền hoặc đã kết thúc; không thể xác nhận thanh toán." });
+      }
       const paymentReference = String(reference || `ADMIN-PAYMENT-${Date.now()}`).trim();
       await sqlServerService.recordPayment({
         bookingId: booking.id,

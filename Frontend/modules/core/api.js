@@ -262,13 +262,12 @@ const DeltaAPI = (() => {
   /**
    * Hủy đơn đặt chỗ trên server (Chính sách trong vòng 24h & hoàn tiền)
    */
-  async function cancelBooking(bookingId, reason, bankInfo) {
+  async function cancelBooking(bookingId, reason, refundBank) {
     return await request(`/bookings/${encodeURIComponent(bookingId)}/cancel`, {
       method: "POST",
       body: {
         reason: reason || "Khách hàng yêu cầu hủy đơn",
-        bankInfo: bankInfo || "",
-        bank_info: bankInfo || ""
+        refundBank: refundBank || null
       }
     });
   }
@@ -414,11 +413,8 @@ const DeltaAPI = (() => {
     });
   }
 
-  async function adminApproveRefund(bookingId, refundDetails = {}) {
-    return await request(`/admin/bookings/${encodeURIComponent(bookingId)}/approve-refund`, {
-      method: "POST",
-      body: refundDetails
-    });
+  async function adminGetRefundQr(bookingId) {
+    return await request(`/admin/bookings/${encodeURIComponent(bookingId)}/refund-qr`);
   }
 
   async function adminFetchAudit() {
@@ -605,7 +601,7 @@ const DeltaAPI = (() => {
     adminFetchBookings,
     adminGetBookings: adminFetchBookings,
     adminPatchBooking,
-    adminApproveRefund,
+    adminGetRefundQr,
     adminConfirmPayment,
     adminFetchAudit,
     adminGetAudit: adminFetchAudit,

@@ -368,8 +368,7 @@ function createBookingRouter() {
 
     const isPaid = ["PAID", "CONFIRMED"].includes(booking.status) ||
       Boolean(booking.payment_evidence || booking.payment_confirmed_at);
-    const parsedBank = [body.bank_account_name, body.bank_account_number, body.bank_name].filter(Boolean).join(" - ");
-    const bankInfo = String(body.bankInfo || body.bank_info || parsedBank || "").trim();
+    const refundBank = body.refundBank && typeof body.refundBank === "object" ? body.refundBank : {};
     const reason = String(body.reason || "Khách hủy đơn").trim();
 
     try {
@@ -377,8 +376,8 @@ function createBookingRouter() {
         await sqlServerService.createRefundRequest({
           bookingId: booking.id,
           bookingRef: booking.reference,
-          reason: bankInfo ? `${reason} [STK: ${bankInfo}]` : reason,
-          bankInfo,
+          reason,
+          bankInfo: refundBank,
           userId: booking.user_id
         });
       } else {
@@ -410,6 +409,9 @@ function createBookingRouter() {
           : "Đã hủy đơn đặt tour thành công."
       });
     } catch (error) {
+      if (error.code === "REFUND_BANK_DETAILS_REQUIRED") {
+        return res.status(422).json({ detail: error.message, code: error.code });
+      }
       return res.status(409).json({ detail: error.message });
     }
   });
