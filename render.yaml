@@ -40,3 +40,5 @@ services:
         value: "db_ad0b71_dattour_admin"
       - key: DELTA_MSSQL_PASSWORD
         sync: false
+      - key: DELTA_SESSION_SECRET
+        sync: false

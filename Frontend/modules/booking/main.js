@@ -570,7 +570,7 @@ function renderTourCards() {
           : true;
       return dateMatches && seatsMatch;
     }) || schedules.find(schedule => schedule.availableSeats > 0) || schedules[0] || null;
-    const seats = nextSchedule ? nextSchedule.availableSeats : tour.availableSeats;
+    const seats = nextSchedule ? nextSchedule.availableSeats : 0;
     const departureDate = nextSchedule
       ? new Date(nextSchedule.departureAt).toLocaleDateString(typeof getAppLanguage === "function" && getAppLanguage() === "en" ? "en-US" : "vi-VN")
       : "";

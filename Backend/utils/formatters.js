@@ -68,6 +68,10 @@ function tourImages(imageValue) {
   return images.filter(Boolean);
 }
 
+function availableSeatsForSchedule(schedule) {
+  return Math.max(0, Number(schedule.total_seats) - Number(schedule.reserved_seats || 0));
+}
+
 function publicSchedule(s) {
   const total = Number(s.total_seats);
   const reserved = Number(s.reserved_seats || 0);
@@ -76,7 +80,7 @@ function publicSchedule(s) {
     tourId: s.tour_id,
     departureAt: iso(s.departure_at),
     totalSeats: total,
-    availableSeats: Math.max(0, total - reserved),
+    availableSeats: availableSeatsForSchedule(s),
     active: Boolean(s.active)
   };
 }
@@ -92,7 +96,7 @@ async function tourDepartureStatus(tourId, preloadedSchedules = null) {
     return { isExpired: true, isSoldOut: false, availableSeats: 0, nextDeparture: null, hasSchedules: true };
   }
   const nextSched = futureSchedules[0];
-  const avail = Math.max(0, Number(nextSched.total_seats) - Number(nextSched.reserved_seats || 0));
+  const avail = availableSeatsForSchedule(nextSched);
   return {
     isExpired: false,
     isSoldOut: avail <= 0,
@@ -354,6 +358,7 @@ module.exports = {
   deleteOldTourUploads,
   saveBase64Image,
   tourImages,
+  availableSeatsForSchedule,
   publicSchedule,
   tourDepartureStatus,
   tourAvailableSeats,

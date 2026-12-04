@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node Backend/server.js",
     "dev": "node --watch Backend/server.js",
+    "db:migrate": "node Backend/database/migrate.js",
     "tunnel": "npx localtunnel --port 8000 --subdomain fancy-bobcats-juggle",
     "test": "node Backend/tests/test_node_server.js"
   },

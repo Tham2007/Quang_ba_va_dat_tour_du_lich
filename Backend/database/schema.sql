@@ -152,6 +152,12 @@ IF COL_LENGTH(N'dbo.DATTOUR', N'CancellationReason') IS NULL ALTER TABLE dbo.DAT
 IF COL_LENGTH(N'dbo.DATTOUR', N'ExpiresAt') IS NULL ALTER TABLE dbo.DATTOUR ADD ExpiresAt DATETIME2(0) NULL;
 IF COL_LENGTH(N'dbo.DATTOUR', N'UpdatedAt') IS NULL ALTER TABLE dbo.DATTOUR ADD UpdatedAt DATETIME2(0) NOT NULL CONSTRAINT DF_DATTOUR_UpdatedAt DEFAULT (SYSUTCDATETIME());
 GO
+IF COL_LENGTH(N'dbo.DATTOUR', N'ThoiHanGiuCho') IS NOT NULL
+    EXEC sys.sp_executesql N'
+        UPDATE dbo.DATTOUR
+        SET ExpiresAt = ThoiHanGiuCho
+        WHERE ExpiresAt IS NULL AND ThoiHanGiuCho IS NOT NULL;';
+GO
 
 IF OBJECT_ID(N'dbo.CHITIET_HANHKHACH', N'U') IS NULL
 BEGIN
@@ -279,7 +285,7 @@ GO
 IF OBJECT_ID(N'dbo.YEUCAU_HOANTIEN_DOILICH', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.YEUCAU_HOANTIEN_DOILICH (
-        MaYeuCau BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_YEUCAU_HOANTIEN_DOILICH PRIMARY KEY,
+        MaYeuCau INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_YEUCAU_HOANTIEN_DOILICH PRIMARY KEY,
         MaDatTour INT NOT NULL,
         MaNguoiDung INT NOT NULL,
         LoaiYeuCau NVARCHAR(30) NOT NULL,
@@ -293,12 +299,32 @@ BEGIN
     );
 END;
 GO
+IF COL_LENGTH(N'dbo.YEUCAU_HOANTIEN_DOILICH', N'MaNguoiDung') IS NULL
+    ALTER TABLE dbo.YEUCAU_HOANTIEN_DOILICH ADD MaNguoiDung INT NULL;
+GO
+IF COL_LENGTH(N'dbo.YEUCAU_HOANTIEN_DOILICH', N'MaKhachHang') IS NOT NULL
+    EXEC sys.sp_executesql N'
+        UPDATE dbo.YEUCAU_HOANTIEN_DOILICH
+        SET MaNguoiDung = MaKhachHang
+        WHERE MaNguoiDung IS NULL AND MaKhachHang IS NOT NULL;';
+GO
+IF EXISTS (
+    SELECT 1 FROM dbo.YEUCAU_HOANTIEN_DOILICH WHERE MaNguoiDung IS NULL
+)
+    THROW 51060, N'Cannot migrate refund requests: MaNguoiDung could not be mapped from legacy records.', 1;
+IF EXISTS (
+    SELECT 1 FROM sys.columns
+    WHERE object_id = OBJECT_ID(N'dbo.YEUCAU_HOANTIEN_DOILICH')
+      AND name = N'MaNguoiDung' AND is_nullable = 1
+)
+    ALTER TABLE dbo.YEUCAU_HOANTIEN_DOILICH ALTER COLUMN MaNguoiDung INT NOT NULL;
+GO
 
 IF OBJECT_ID(N'dbo.HOANTIEN', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.HOANTIEN (
         MaHoanTien BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_HOANTIEN PRIMARY KEY,
-        MaYeuCau BIGINT NULL,
+        MaYeuCau INT NULL,
         MaDatTour INT NOT NULL,
         MaThanhToan INT NULL,
         MaGiaoDichHoan VARCHAR(100) NOT NULL,
@@ -338,48 +364,120 @@ IF NOT EXISTS (SELECT 1 FROM dbo.DANHMUC WHERE TenDanhMuc = N'Miền Nam')
 GO
 
 /* Preserve historical tables and add missing integrity rules without cascading booking history. */
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_TOUR_DANHMUC')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.TOUR') AND fk.referenced_object_id = OBJECT_ID(N'dbo.DANHMUC')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaDanhMuc'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaDanhMuc')
     ALTER TABLE dbo.TOUR ADD CONSTRAINT FK_TOUR_DANHMUC FOREIGN KEY (MaDanhMuc) REFERENCES dbo.DANHMUC(MaDanhMuc);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_HINHANH_TOUR_TOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.HINHANH_TOUR') AND fk.referenced_object_id = OBJECT_ID(N'dbo.TOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaTour')
     ALTER TABLE dbo.HINHANH_TOUR ADD CONSTRAINT FK_HINHANH_TOUR_TOUR FOREIGN KEY (MaTour) REFERENCES dbo.TOUR(MaTour) ON DELETE CASCADE;
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_LICH_TRINH_TOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.LICH_TRINH_DETAIL') AND fk.referenced_object_id = OBJECT_ID(N'dbo.TOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaTour')
     ALTER TABLE dbo.LICH_TRINH_DETAIL ADD CONSTRAINT FK_LICH_TRINH_TOUR FOREIGN KEY (MaTour) REFERENCES dbo.TOUR(MaTour) ON DELETE CASCADE;
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_CHUYEN_TOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.CHUYENKHOIHANH') AND fk.referenced_object_id = OBJECT_ID(N'dbo.TOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaTour')
     ALTER TABLE dbo.CHUYENKHOIHANH ADD CONSTRAINT FK_CHUYEN_TOUR FOREIGN KEY (MaTour) REFERENCES dbo.TOUR(MaTour);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_DATTOUR_NGUOIDUNG')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.DATTOUR') AND fk.referenced_object_id = OBJECT_ID(N'dbo.NGUOIDUNG')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaKhachHang'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaNguoiDung')
     ALTER TABLE dbo.DATTOUR ADD CONSTRAINT FK_DATTOUR_NGUOIDUNG FOREIGN KEY (MaKhachHang) REFERENCES dbo.NGUOIDUNG(MaNguoiDung);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_DATTOUR_CHUYEN')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.DATTOUR') AND fk.referenced_object_id = OBJECT_ID(N'dbo.CHUYENKHOIHANH')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaChuyen'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaChuyen')
     ALTER TABLE dbo.DATTOUR ADD CONSTRAINT FK_DATTOUR_CHUYEN FOREIGN KEY (MaChuyen) REFERENCES dbo.CHUYENKHOIHANH(MaChuyen);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_HANHKHACH_DATTOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.CHITIET_HANHKHACH') AND fk.referenced_object_id = OBJECT_ID(N'dbo.DATTOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaDatTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaDatTour')
     ALTER TABLE dbo.CHITIET_HANHKHACH ADD CONSTRAINT FK_HANHKHACH_DATTOUR FOREIGN KEY (MaDatTour) REFERENCES dbo.DATTOUR(MaDatTour);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_THANHTOAN_DATTOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.THANHTOAN') AND fk.referenced_object_id = OBJECT_ID(N'dbo.DATTOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaDatTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaDatTour')
     ALTER TABLE dbo.THANHTOAN ADD CONSTRAINT FK_THANHTOAN_DATTOUR FOREIGN KEY (MaDatTour) REFERENCES dbo.DATTOUR(MaDatTour);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_DANHGIA_DATTOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.DANHGIA') AND fk.referenced_object_id = OBJECT_ID(N'dbo.DATTOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaDatTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaDatTour')
     ALTER TABLE dbo.DANHGIA ADD CONSTRAINT FK_DANHGIA_DATTOUR FOREIGN KEY (MaDatTour) REFERENCES dbo.DATTOUR(MaDatTour);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BAIVIET_NGUOIDANG')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.BAIVIET_QUANGBA') AND fk.referenced_object_id = OBJECT_ID(N'dbo.NGUOIDUNG')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaNguoiDang'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaNguoiDung')
     ALTER TABLE dbo.BAIVIET_QUANGBA ADD CONSTRAINT FK_BAIVIET_NGUOIDANG FOREIGN KEY (MaNguoiDang) REFERENCES dbo.NGUOIDUNG(MaNguoiDung);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_YEUTHICH_NGUOIDUNG')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.TOUR_YEUTHICH') AND fk.referenced_object_id = OBJECT_ID(N'dbo.NGUOIDUNG')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaNguoiDung'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaNguoiDung')
     ALTER TABLE dbo.TOUR_YEUTHICH ADD CONSTRAINT FK_YEUTHICH_NGUOIDUNG FOREIGN KEY (MaNguoiDung) REFERENCES dbo.NGUOIDUNG(MaNguoiDung) ON DELETE CASCADE;
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_YEUTHICH_TOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.TOUR_YEUTHICH') AND fk.referenced_object_id = OBJECT_ID(N'dbo.TOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaTour')
     ALTER TABLE dbo.TOUR_YEUTHICH ADD CONSTRAINT FK_YEUTHICH_TOUR FOREIGN KEY (MaTour) REFERENCES dbo.TOUR(MaTour) ON DELETE CASCADE;
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_YEUCAU_DATTOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.YEUCAU_HOANTIEN_DOILICH') AND fk.referenced_object_id = OBJECT_ID(N'dbo.DATTOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaDatTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaDatTour')
     ALTER TABLE dbo.YEUCAU_HOANTIEN_DOILICH ADD CONSTRAINT FK_YEUCAU_DATTOUR FOREIGN KEY (MaDatTour) REFERENCES dbo.DATTOUR(MaDatTour);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_YEUCAU_NGUOIDUNG')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.YEUCAU_HOANTIEN_DOILICH') AND fk.referenced_object_id = OBJECT_ID(N'dbo.NGUOIDUNG')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaNguoiDung'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaNguoiDung')
     ALTER TABLE dbo.YEUCAU_HOANTIEN_DOILICH ADD CONSTRAINT FK_YEUCAU_NGUOIDUNG FOREIGN KEY (MaNguoiDung) REFERENCES dbo.NGUOIDUNG(MaNguoiDung);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_HOANTIEN_YEUCAU')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.HOANTIEN') AND fk.referenced_object_id = OBJECT_ID(N'dbo.YEUCAU_HOANTIEN_DOILICH')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaYeuCau'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaYeuCau')
     ALTER TABLE dbo.HOANTIEN ADD CONSTRAINT FK_HOANTIEN_YEUCAU FOREIGN KEY (MaYeuCau) REFERENCES dbo.YEUCAU_HOANTIEN_DOILICH(MaYeuCau);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_HOANTIEN_DATTOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.HOANTIEN') AND fk.referenced_object_id = OBJECT_ID(N'dbo.DATTOUR')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaDatTour'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaDatTour')
     ALTER TABLE dbo.HOANTIEN ADD CONSTRAINT FK_HOANTIEN_DATTOUR FOREIGN KEY (MaDatTour) REFERENCES dbo.DATTOUR(MaDatTour);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_HOANTIEN_THANHTOAN')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.HOANTIEN') AND fk.referenced_object_id = OBJECT_ID(N'dbo.THANHTOAN')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaThanhToan'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaThanhToan')
     ALTER TABLE dbo.HOANTIEN ADD CONSTRAINT FK_HOANTIEN_THANHTOAN FOREIGN KEY (MaThanhToan) REFERENCES dbo.THANHTOAN(MaThanhToan);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_HOANTIEN_ADMIN')
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns fkc
+    JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+    WHERE fk.parent_object_id = OBJECT_ID(N'dbo.HOANTIEN') AND fk.referenced_object_id = OBJECT_ID(N'dbo.NGUOIDUNG')
+      AND COL_NAME(fkc.parent_object_id, fkc.parent_column_id) = N'MaNguoiXuLy'
+      AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = N'MaNguoiDung')
     ALTER TABLE dbo.HOANTIEN ADD CONSTRAINT FK_HOANTIEN_ADMIN FOREIGN KEY (MaNguoiXuLy) REFERENCES dbo.NGUOIDUNG(MaNguoiDung);
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.NGUOIDUNG') AND name = N'UX_NGUOIDUNG_Email')
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.NGUOIDUNG') AND name IN (N'UX_NGUOIDUNG_Email', N'UQ_NGUOIDUNG_Email'))
     CREATE UNIQUE INDEX UX_NGUOIDUNG_Email ON dbo.NGUOIDUNG(Email);
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.NGUOIDUNG') AND name = N'UX_NGUOIDUNG_SoDienThoai')
-    CREATE UNIQUE INDEX UX_NGUOIDUNG_SoDienThoai ON dbo.NGUOIDUNG(SoDienThoai);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.NGUOIDUNG') AND name IN (N'IX_NGUOIDUNG_SoDienThoai', N'UX_NGUOIDUNG_SoDienThoai'))
+    CREATE INDEX IX_NGUOIDUNG_SoDienThoai ON dbo.NGUOIDUNG(SoDienThoai);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.TOUR') AND name = N'UX_TOUR_Slug')
     CREATE UNIQUE INDEX UX_TOUR_Slug ON dbo.TOUR(Slug) WHERE Slug IS NOT NULL;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.TOUR') AND name = N'UX_TOUR_TourCode')
@@ -396,8 +494,8 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.DATTO
     CREATE INDEX IX_DATTOUR_User_Date ON dbo.DATTOUR(MaKhachHang, NgayDat DESC) INCLUDE (MaChuyen, TongTien, TrangThaiDat, TrangThaiThanhToan);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.DATTOUR') AND name = N'IX_DATTOUR_Status')
     CREATE INDEX IX_DATTOUR_Status ON dbo.DATTOUR(TrangThaiDat, NgayDat DESC);
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.THANHTOAN') AND name = N'UX_THANHTOAN_MaGiaoDich')
-    CREATE UNIQUE INDEX UX_THANHTOAN_MaGiaoDich ON dbo.THANHTOAN(MaGiaoDich) WHERE MaGiaoDich IS NOT NULL;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.THANHTOAN') AND name IN (N'IX_THANHTOAN_MaGiaoDich', N'UX_THANHTOAN_MaGiaoDich'))
+    CREATE INDEX IX_THANHTOAN_MaGiaoDich ON dbo.THANHTOAN(MaGiaoDich) WHERE MaGiaoDich IS NOT NULL;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.AUDITLOG') AND name = N'IX_AUDITLOG_ThoiGian')
     CREATE INDEX IX_AUDITLOG_ThoiGian ON dbo.AUDITLOG(ThoiGian DESC) INCLUDE (HanhDong, MaNguoiThucHien);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.LICH_TRINH_DETAIL') AND name = N'UX_LICH_TRINH_TOUR_DAY_ORDER')
@@ -408,11 +506,11 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.YEUCA
     CREATE INDEX IX_YEUCAU_DATTOUR_STATUS ON dbo.YEUCAU_HOANTIEN_DOILICH(MaDatTour, TrangThai, NgayTao DESC);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.HOANTIEN') AND name = N'IX_HOANTIEN_DATTOUR')
     CREATE INDEX IX_HOANTIEN_DATTOUR ON dbo.HOANTIEN(MaDatTour, NgayHoan DESC);
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.BAIVIET_QUANGBA') AND name = N'UX_BAIVIET_Slug')
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.BAIVIET_QUANGBA') AND name IN (N'UX_BAIVIET_Slug', N'UQ_BAIVIET_Slug'))
     CREATE UNIQUE INDEX UX_BAIVIET_Slug ON dbo.BAIVIET_QUANGBA(Slug) WHERE Slug IS NOT NULL;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.API_PHIENDANGNHAP') AND name = N'IX_API_PHIENDANGNHAP_User_Expiry')
     CREATE INDEX IX_API_PHIENDANGNHAP_User_Expiry ON dbo.API_PHIENDANGNHAP(MaNguoiDung, HetHan);
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.DANHGIA') AND name = N'UX_DANHGIA_DATTOUR')
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.DANHGIA') AND name IN (N'UX_DANHGIA_DATTOUR', N'UQ_DANHGIA_MaDatTour'))
     CREATE UNIQUE INDEX UX_DANHGIA_DATTOUR ON dbo.DANHGIA(MaDatTour);
 GO
 

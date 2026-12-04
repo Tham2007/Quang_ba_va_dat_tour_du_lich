@@ -1018,7 +1018,7 @@ async function createBooking({
   adults = 1,
   children = 0,
   infants = 0,
-  totalSeats = 1,
+  totalSeats = null,
   totalPrice = 0,
   subtotalPrice = totalPrice,
   discountAmount = 0,
@@ -1035,6 +1035,12 @@ async function createBooking({
   passengers = [],
   tx: externalTx = null
 }) {
+  const requestedSeats = Number(adults) + Number(children) + Number(infants);
+  if (!Number.isInteger(requestedSeats) || requestedSeats < 1 ||
+      (totalSeats !== null && Number(totalSeats) !== requestedSeats)) {
+    throw new Error("Tổng số chỗ phải bằng tổng người lớn, trẻ em và em bé.");
+  }
+
   const p = await getPool();
   if (!p) throw new Error("SQL Server is unavailable.");
 
@@ -1068,8 +1074,6 @@ async function createBooking({
     }
 
     const availableSeats = Number(schedRow.SoChoToiDa) - Number(schedRow.SoChoDaDat);
-    const requestedSeats = Number(totalSeats) || (Number(adults) + Number(children));
-
     if (requestedSeats > availableSeats) {
       throw new Error(`Chuyến khởi hành không đủ chỗ. Hiện chỉ còn ${Math.max(0, availableSeats)} chỗ trống. Vui lòng giảm số lượng khách hoặc chọn chuyến khác.`);
     }

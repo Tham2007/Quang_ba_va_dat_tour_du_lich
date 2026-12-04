@@ -141,28 +141,60 @@ app.use((err, req, res, next) => {
   }
 });
 
-// 6. Khởi động Server
-const server = app.listen(PORT, HOST, () => {
-  const addr = server.address();
-  const port = addr ? addr.port : PORT;
-  const displayHost = HOST === "0.0.0.0" || HOST === "::" ? "127.0.0.1" : HOST;
-  console.log("==================================================================");
-  console.log("  DELTA TRAVEL 2.0 (MODULAR NODE.JS SERVER) ĐANG CHẠY");
-  console.log(`  Trang chủ đặt tour:  http://${displayHost}:${port}/`);
-  console.log(`  Cổng quản trị Admin: http://${displayHost}:${port}/admin.html`);
-  console.log(`  Kiểm tra hệ thống:  http://${displayHost}:${port}/api/v1/health/ready`);
-  console.log("==================================================================");
+// 6. Khởi động Server only after SQL Server migrations and readiness checks succeed.
+let server = null;
 
-  startAutoTunnel(port).catch(() => { });
+function listenServer() {
+  server = app.listen(PORT, HOST, () => {
+    const addr = server.address();
+    const port = addr ? addr.port : PORT;
+    const displayHost = HOST === "0.0.0.0" || HOST === "::" ? "127.0.0.1" : HOST;
+    console.log("==================================================================");
+    console.log("  DELTA TRAVEL 2.0 (MODULAR NODE.JS SERVER) ĐANG CHẠY");
+    console.log(`  Trang chủ đặt tour:  http://${displayHost}:${port}/`);
+    console.log(`  Cổng quản trị Admin: http://${displayHost}:${port}/admin.html`);
+    console.log(`  Kiểm tra hệ thống:  http://${displayHost}:${port}/api/v1/health/ready`);
+    console.log("==================================================================");
 
-  initDirectSqlServer().catch(err => {
-    console.error("[SQL SERVER] Startup connection failed; database-backed APIs will remain unavailable:", err.message);
+    startAutoTunnel(port).catch(() => { });
   });
-});
+
+  server.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      if (!retriedPortFree) {
+        retriedPortFree = true;
+        console.warn(`\n[PORT] Cổng ${PORT} đang bị tiến trình cũ chiếm dụng. Đang tự động giải phóng...`);
+        freePortIfOccupied(PORT);
+        setTimeout(() => {
+          try { server.listen(PORT, HOST); } catch (_) { }
+        }, 1000);
+        return;
+      }
+      console.error(`\n❌ LỖI: Cổng ${PORT} đang bị chiếm dụng bởi tiến trình khác.`);
+    } else {
+      console.error("❌ Lỗi khởi động server:", err.message);
+    }
+    process.exit(1);
+  });
+}
+
+initDirectSqlServer()
+  .then(listenServer)
+  .catch(async err => {
+    console.error("[SQL SERVER] Startup migration/connection failed; server was not started:", err.message);
+    cleanupTunnel();
+    try {
+      await sqlServerService.closePool();
+    } catch (closeError) {
+      console.error("[SQL SERVER] Failed to close connection pool after startup failure:", closeError.message);
+    }
+    process.exitCode = 1;
+  });
 
 function cleanupAndExit() {
   cleanupTunnel();
-  server.close(async () => {
+  const closeServer = callback => server ? server.close(callback) : callback();
+  closeServer(async () => {
     try {
       await sqlServerService.closePool();
     } catch (error) {
@@ -181,22 +213,10 @@ process.on("unhandledRejection", (reason) => {
 });
 
 let retriedPortFree = false;
-server.on("error", (err) => {
-  if (err.code === "EADDRINUSE") {
-    if (!retriedPortFree) {
-      retriedPortFree = true;
-      console.warn(`\n[PORT] Cổng ${PORT} đang bị tiến trình cũ chiếm dụng. Đang tự động giải phóng...`);
-      freePortIfOccupied(PORT);
-      setTimeout(() => {
-        try { server.listen(PORT, HOST); } catch (_) { }
-      }, 1000);
-      return;
-    }
-    console.error(`\n❌ LỖI: Cổng ${PORT} đang bị chiếm dụng bởi tiến trình khác.`);
-  } else {
-    console.error("❌ Lỗi khởi động server:", err.message);
-  }
-  process.exit(1);
-});
 
-module.exports = { app, server, setSqlServerTestConnection, setMailTransportForTest };
+module.exports = {
+  app,
+  get server() { return server; },
+  setSqlServerTestConnection,
+  setMailTransportForTest
+};

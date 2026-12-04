@@ -1770,36 +1770,13 @@
     async function loadSchedules(tourId) {
       const select = document.getElementById("bookingScheduleSelect");
       const isEn = typeof getAppLanguage === "function" && getAppLanguage() === "en";
-      let backendOnline = false;
       try {
         let schedules = [];
         if (typeof DeltaAPI !== "undefined" && DeltaAPI.fetchSchedules) {
           const res = await DeltaAPI.fetchSchedules(tourId);
-          if (res && !res.isOffline) {
-            backendOnline = true;
-          }
           if (res && res.success && Array.isArray(res.data)) {
             schedules = res.data.filter(s => s.status !== "CLOSED" && s.status !== "INACTIVE" && s.active !== false);
           }
-        }
-
-        if (!backendOnline && schedules.length === 0 && typeof getSchedulesData === "function") {
-          schedules = getSchedulesData().filter(s =>
-            String(s.tourId || "").toUpperCase() === String(tourId).toUpperCase() &&
-            s.status !== "CLOSED" &&
-            s.status !== "INACTIVE"
-          );
-        }
-
-        if (!backendOnline && schedules.length === 0) {
-          schedules = [7, 14, 21].map((d, i) => {
-            const date = new Date(Date.now() + d * 86400000);
-            return {
-              id: `SCHED-${tourId}-${i + 1}`,
-              departureAt: date.toISOString(),
-              availableSeats: 25 - i * 4
-            };
-          });
         }
 
         currentSchedules = schedules;
@@ -1822,15 +1799,11 @@
           return `<option value="${s.id}" data-seats="${avail}" data-price="${unitPrice}" ${isSoldOut ? "disabled" : ""}>${dStr} · ${seatsStr}</option>`;
         }).join("");
         syncGuestLimits();
-      } catch (err) {
-        if (backendOnline) {
-          currentSchedules = [];
-          select.innerHTML = `<option value="">${isEn ? "No open departure schedules available" : "Hiện chưa có lịch khởi hành mở bán"}</option>`;
-          select.disabled = true;
-          setBookingSubmitEnabled(false);
-        } else {
-          select.innerHTML = `<option value="DEFAULT">${isEn ? "Departs every Saturday" : "Khởi hành thứ 7 hàng tuần"}</option>`;
-        }
+      } catch {
+        currentSchedules = [];
+        select.innerHTML = `<option value="">${isEn ? "No open departure schedules available" : "Hiện chưa có lịch khởi hành mở bán"}</option>`;
+        select.disabled = true;
+        setBookingSubmitEnabled(false);
       }
     }
 

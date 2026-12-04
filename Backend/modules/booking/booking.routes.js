@@ -3,7 +3,7 @@ const crypto = require("node:crypto");
 const mssql = require("mssql");
 const repository = require("../../database/sqlserver_repository");
 const { sqlServerService, getSqlServerPool, useSqlServerVouchers } = require("../../database/sqlserver");
-const { bookingDict, audit, calculateTotals } = require("../../utils/formatters");
+const { bookingDict, audit, availableSeatsForSchedule, calculateTotals } = require("../../utils/formatters");
 const { sendBookingEmailNotification } = require("../../utils/mailer");
 const { getSessionUser, requireAuth } = require("../../middleware/auth");
 const {
@@ -37,7 +37,7 @@ function createBookingRouter() {
       if (!tour) return res.status(404).json({ detail: "Tour không tồn tại." });
 
       const seats = adults + children + infants;
-      const availableSeats = Math.max(0, schedule.total_seats - schedule.reserved_seats);
+      const availableSeats = availableSeatsForSchedule(schedule);
       if (seats > availableSeats || availableSeats <= 0) {
         return res.status(409).json({
           detail: `Chuyến khởi hành không đủ chỗ. Hiện chỉ còn ${availableSeats} chỗ trống.`,

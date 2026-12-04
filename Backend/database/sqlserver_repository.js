@@ -1,5 +1,6 @@
 const mssql = require("mssql");
 const sqlServerService = require("./sqlserver_sync_service");
+const { ensureBookingSchema } = require("./sqlserver");
 
 const TOUR_CODES = new Map([
   [1, "DL-HL01"], [2, "DL-DN02"], [3, "DL-PQ03"], [4, "DL-SP05"],
@@ -25,6 +26,7 @@ async function getPool() {
   if (!pool) {
     throw new Error(sqlServerService.getLastError() || "SQL Server is unavailable.");
   }
+  await ensureBookingSchema(pool);
   return pool;
 }
 
@@ -161,16 +163,20 @@ async function findUserByIdentifier(identifier) {
   const rawIdentifier = String(identifier || "").trim();
   const clean = rawIdentifier.toLowerCase();
   const phoneIdentifier = /^0[35789]\d{8}$/.test(rawIdentifier) ? rawIdentifier : "";
+  if (phoneIdentifier) {
+    const phoneMatches = await findUsersByPhone(phoneIdentifier);
+    return phoneMatches.length === 1 ? phoneMatches[0] : null;
+  }
+
   const req = (await getPool()).request();
   req.input("email", mssql.VarChar(100), clean);
-  req.input("phone", mssql.VarChar(15), phoneIdentifier);
   const result = await req.query(`
     SELECT TOP (1) u.MaNguoiDung, u.HoTen, u.Email, u.SoDienThoai, u.MatKhau, u.VaiTro,
                   u.TrangThai, u.NgayTao,
                   (SELECT COUNT_BIG(*) FROM dbo.DATTOUR b WHERE b.MaKhachHang = u.MaNguoiDung) AS TotalBookings
     FROM dbo.NGUOIDUNG
     AS u
-    WHERE LOWER(u.Email) = @email OR u.SoDienThoai = @phone
+    WHERE LOWER(u.Email) = @email
     ORDER BY u.MaNguoiDung DESC
   `);
   return userFromRow(result.recordset[0]);
@@ -519,15 +525,21 @@ async function updateUser(userId, { fullName, phone, passwordHash, active } = {}
 }
 
 async function getUserByPhone(phone) {
+  const matches = await findUsersByPhone(phone);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+async function findUsersByPhone(phone) {
   const req = (await getPool()).request();
-  req.input("phone", mssql.VarChar(20), String(phone || "").trim());
+  req.input("phone", mssql.VarChar(15), String(phone || "").trim());
   const result = await req.query(`
-    SELECT TOP (1) u.MaNguoiDung, u.HoTen, u.Email, u.SoDienThoai, u.MatKhau, u.VaiTro,
+    SELECT TOP (2) u.MaNguoiDung, u.HoTen, u.Email, u.SoDienThoai, u.MatKhau, u.VaiTro,
            u.TrangThai, u.NgayTao,
            (SELECT COUNT_BIG(*) FROM dbo.DATTOUR b WHERE b.MaKhachHang = u.MaNguoiDung) AS TotalBookings
     FROM dbo.NGUOIDUNG AS u WHERE u.SoDienThoai = @phone
+    ORDER BY u.MaNguoiDung DESC
   `);
-  return userFromRow(result.recordset[0]);
+  return result.recordset.map(userFromRow);
 }
 
 async function createUser({ fullName, email, phone, passwordHash, role = "CUSTOMER" }) {
@@ -638,6 +650,7 @@ module.exports = {
   scheduleFromRow,
   bookingFromRow,
   findUserByIdentifier,
+  findUsersByPhone,
   getUserById,
   getUserByPhone,
   getUserBookingCount,

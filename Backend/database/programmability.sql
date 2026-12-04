@@ -132,6 +132,8 @@ BEGIN
     IF @SoLuongKhach <= 0 THROW 51010, N'Số lượng khách phải lớn hơn 0.', 1;
     IF @SoNguoiLon < 0 OR @TreEm < 0 OR @EmBe < 0
         THROW 51011, N'Số lượng từng nhóm khách không hợp lệ.', 1;
+    IF @SoLuongKhach <> @SoNguoiLon + @TreEm + @EmBe
+        THROW 51015, N'Tổng số chỗ phải bằng tổng người lớn, trẻ em và em bé.', 1;
 
     BEGIN TRANSACTION;
     BEGIN TRY
@@ -213,9 +215,21 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
     IF @SoTien <= 0 THROW 51020, N'Số tiền thanh toán phải lớn hơn 0.', 1;
+    IF NULLIF(LTRIM(RTRIM(@MaGiaoDich)), '') IS NULL
+        THROW 51024, N'Mã giao dịch thanh toán không hợp lệ.', 1;
 
     BEGIN TRANSACTION;
     BEGIN TRY
+        DECLARE @PaymentLockResult INT, @PaymentLockResource NVARCHAR(255);
+        SET @PaymentLockResource = CONCAT(N'DeltaTravel:Payment:', @MaGiaoDich);
+        EXEC @PaymentLockResult = sys.sp_getapplock
+            @Resource = @PaymentLockResource,
+            @LockMode = N'Exclusive',
+            @LockOwner = N'Transaction',
+            @LockTimeout = 15000;
+        IF @PaymentLockResult < 0
+            THROW 51025, N'Không thể khóa mã giao dịch để xử lý thanh toán.', 1;
+
         DECLARE @TongTien DECIMAL(18,2), @TrangThai NVARCHAR(50);
         SELECT @TongTien = TongTien, @TrangThai = TrangThaiDat
         FROM dbo.DATTOUR WITH (UPDLOCK, HOLDLOCK)
@@ -224,9 +238,31 @@ BEGIN
         IF @TrangThai = N'Đã hủy' THROW 51022, N'Không thể thu tiền cho đơn đã hủy.', 1;
         IF @SoTien <> @TongTien THROW 51023, N'Số tiền nhận không khớp tổng tiền đơn.', 1;
 
+        IF EXISTS (
+            SELECT 1 FROM dbo.THANHTOAN WITH (UPDLOCK, HOLDLOCK)
+            WHERE MaGiaoDich = @MaGiaoDich
+              AND LoaiGiaoDich = N'THANH_TOAN'
+              AND TrangThai = N'Thành công'
+              AND MaDatTour <> @MaDatTour
+        )
+            THROW 51026, N'Mã giao dịch này đã được gắn với một đơn đặt tour khác.', 1;
+
+        IF EXISTS (
+            SELECT 1 FROM dbo.THANHTOAN WITH (UPDLOCK, HOLDLOCK)
+            WHERE MaGiaoDich = @MaGiaoDich
+              AND MaDatTour = @MaDatTour
+              AND LoaiGiaoDich = N'THANH_TOAN'
+              AND TrangThai = N'Thành công'
+              AND SoTien <> @SoTien
+        )
+            THROW 51027, N'Số tiền giao dịch hiện có không khớp đơn đặt tour.', 1;
+
         IF NOT EXISTS (
             SELECT 1 FROM dbo.THANHTOAN WITH (UPDLOCK, HOLDLOCK)
-            WHERE MaGiaoDich = @MaGiaoDich AND TrangThai = N'Thành công'
+            WHERE MaGiaoDich = @MaGiaoDich
+              AND MaDatTour = @MaDatTour
+              AND LoaiGiaoDich = N'THANH_TOAN'
+              AND TrangThai = N'Thành công'
         )
             INSERT INTO dbo.THANHTOAN (MaDatTour, LoaiGiaoDich, PhuongThuc, SoTien, MaGiaoDich, TrangThai)
             VALUES (@MaDatTour, N'THANH_TOAN', @PhuongThuc, @SoTien, @MaGiaoDich, N'Thành công');

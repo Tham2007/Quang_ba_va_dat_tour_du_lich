@@ -10,7 +10,9 @@ process.env.DELTA_SESSION_SECRET = "test-session-secret-with-at-least-32-chars";
 const root = path.resolve(__dirname, "..");
 const repository = require("../database/sqlserver_repository");
 const sqlServerService = require("../database/sqlserver_sync_service");
-const { validateSqlServerSchema } = require("../database/sqlserver");
+const { ensureBookingSchema, validateSqlServerSchema } = require("../database/sqlserver");
+const { MIGRATION_FILES, splitSqlBatches } = require("../database/sqlserver_migrations");
+const { availableSeatsForSchedule, publicSchedule } = require("../utils/formatters");
 const { createAuthRouter } = require("../modules/auth/auth.routes");
 const authMiddleware = require("../middleware/auth");
 const voucherService = require("../modules/voucher/voucher.service");
@@ -42,10 +44,20 @@ async function runTests() {
   check("Schema is rerunnable without destructive table drops", () => {
     assert.doesNotMatch(schema, /\bDROP\s+(DATABASE|TABLE)\b/i);
     assert.match(schema, /IF OBJECT_ID\(N'dbo\.HOANTIEN', N'U'\) IS NULL/);
+    assert.match(schema, /SET ExpiresAt = ThoiHanGiuCho/);
+    assert.match(schema, /MaNguoiDung = MaKhachHang/);
+    assert.match(schema, /CREATE INDEX IX_NGUOIDUNG_SoDienThoai/);
+    assert.doesNotMatch(schema, /CREATE UNIQUE INDEX UX_NGUOIDUNG_SoDienThoai/);
+    assert.match(schema, /CREATE INDEX IX_THANHTOAN_MaGiaoDich/);
+    assert.doesNotMatch(schema, /CREATE UNIQUE INDEX UX_THANHTOAN_MaGiaoDich/);
   });
 
   const programmability = read("database/programmability.sql");
   const queries = read("database/queries.sql");
+  check("Database migrations run in dependency order and split on GO batches", () => {
+    assert.deepEqual(MIGRATION_FILES, ["schema.sql", "queries.sql", "programmability.sql"]);
+    assert.deepEqual(splitSqlBatches("SELECT 1;\r\nGO\r\nSELECT 2;\r\n"), ["SELECT 1;", "SELECT 2;"]);
+  });
   check("SQL Server procedures and triggers cover booking and refunds", () => {
     for (const name of [
       "TRG_DATTOUR_CheckAndLockSeats", "TRG_DATTOUR_HandleCancellation",
@@ -53,6 +65,8 @@ async function runTests() {
       "sp_XacNhanThanhToanDonTour", "sp_HuyDonDatTour",
       "sp_TaoYeuCauHoanTien", "sp_DuyetHoanTien"
     ]) assert.match(programmability, new RegExp(name));
+    assert.match(programmability, /@SoLuongKhach <> @SoNguoiLon \+ @TreEm \+ @EmBe/);
+    assert.match(programmability, /sys\.sp_getapplock/);
   });
   const completePool = {
     request: () => ({
@@ -60,6 +74,22 @@ async function runTests() {
     })
   };
   assert.equal(await validateSqlServerSchema(completePool), true);
+  const migrationQueries = [];
+  const migrationPool = {
+    request: () => ({
+      query: async query => {
+        migrationQueries.push(query);
+        return { recordset: [] };
+      }
+    })
+  };
+  assert.equal(await ensureBookingSchema(migrationPool), true);
+  assert.equal(await ensureBookingSchema(migrationPool), true);
+  assert.equal(migrationQueries.length, 1);
+  assert.match(migrationQueries[0], /COL_LENGTH\(N'dbo\.DATTOUR', N'PayloadFingerprint'\)/);
+  assert.match(migrationQueries[0], /ALTER TABLE dbo\.DATTOUR ADD PayloadFingerprint VARCHAR\(64\) NULL/);
+  passed++;
+  console.log("[PASS] Booking schema adds missing idempotency fingerprint column once per connection");
   await assert.rejects(
     () => validateSqlServerSchema({
       request: () => ({
@@ -73,6 +103,20 @@ async function runTests() {
   }
   passed++;
   console.log("[PASS] Readiness requires all tables, views, procedures and triggers");
+  check("Public booking availability uses the same schedule seat calculation", () => {
+    const schedule = {
+      id: "SCHED-8", tour_id: "DL-TEST77", departure_at: "2030-01-01",
+      total_seats: 40, reserved_seats: 2, active: true
+    };
+    assert.equal(availableSeatsForSchedule(schedule), 38);
+    assert.equal(publicSchedule(schedule).availableSeats, 38);
+  });
+  await assert.rejects(
+    () => sqlServerService.createBooking({ adults: 1, children: 1, infants: 1, totalSeats: 2 }),
+    /Tổng số chỗ phải bằng tổng người lớn, trẻ em và em bé/
+  );
+  passed++;
+  console.log("[PASS] Booking rejects seat totals that omit children or infants");
 
   check("Repository mappings preserve persisted external tour identifiers", () => {
     const tour = repository.tourFromRow({
@@ -109,11 +153,12 @@ async function runTests() {
   });
   sqlServerService.setPool(null);
   assert.deepEqual(listedTours, []);
-  assert.equal(statements.length, 1);
-  assert.match(statements[0], /ScheduleRows/);
-  assert.match(statements[0], /ItineraryRows/);
-  assert.doesNotMatch(statements[0], /\bt\.TourCode\b|\bt\.Slug\b|\bh\.ThuTu\b|\bThuTu\b/);
-  assert.match(statements[0], /ROW_NUMBER\(\) OVER/);
+  const catalogQuery = statements.find(query => /ScheduleRows/.test(query));
+  assert.equal(statements.length, 2);
+  assert.ok(catalogQuery);
+  assert.match(catalogQuery, /ItineraryRows/);
+  assert.doesNotMatch(catalogQuery, /\bt\.TourCode\b|\bt\.Slug\b|\bh\.ThuTu\b|\bThuTu\b/);
+  assert.match(catalogQuery, /ROW_NUMBER\(\) OVER/);
   passed++;
   console.log("[PASS] Tour catalog preloads legacy SQL Server schedules and itinerary in one round-trip");
 
@@ -126,6 +171,9 @@ async function runTests() {
       },
       query: async query => {
         detailQueries.push(query);
+        if (/IF OBJECT_ID\(N'dbo\.DATTOUR'/i.test(query)) {
+          return { recordset: [] };
+        }
         if (/SELECT MaTour FROM dbo\.TOUR WHERE MaTour = @mt/i.test(query)) {
           return { recordset: [{ MaTour: 12 }] };
         }
@@ -204,15 +252,35 @@ async function runTests() {
   } finally {
     sqlServerService.setPool(null);
   }
-  assert.deepEqual(identifierInputs.slice(0, 2).map(({ email, phone }) => [email, phone]), [
-    ["phamtham312007@gmail.com", ""],
-    ["0989895987", "0989895987"]
-  ]);
+  assert.deepEqual(identifierInputs
+    .filter(inputs => Object.hasOwn(inputs, "email"))
+    .map(({ email }) => email), ["phamtham312007@gmail.com"]);
+  assert.ok(identifierInputs.some(inputs => inputs.phone === "0989895987"));
   passed++;
-  console.log("[PASS] User lookup keeps long email values out of the phone parameter");
+  console.log("[PASS] Email and phone lookups use separate typed parameters");
   assert.ok(userQueries.every(query => !/\bu\.Avatar\b|\bAvatar\s*=/i.test(query)));
   passed++;
   console.log("[PASS] User persistence queries do not require the optional Avatar column");
+
+  const ambiguousPhoneRows = [
+    { MaNguoiDung: 4, HoTen: "User A", Email: "a@example.com", SoDienThoai: "0989895987", MatKhau: "hash", VaiTro: "CUSTOMER", TrangThai: 1 },
+    { MaNguoiDung: 3, HoTen: "User B", Email: "b@example.com", SoDienThoai: "0989895987", MatKhau: "hash", VaiTro: "CUSTOMER", TrangThai: 1 }
+  ];
+  sqlServerService.setPool({
+    connected: true,
+    request: () => ({
+      input() { return this; },
+      query: async () => ({ recordset: ambiguousPhoneRows })
+    })
+  });
+  try {
+    assert.equal(await repository.findUserByIdentifier("0989895987"), null);
+    assert.equal(await repository.getUserByPhone("0989895987"), null);
+  } finally {
+    sqlServerService.setPool(null);
+  }
+  passed++;
+  console.log("[PASS] Ambiguous legacy phone numbers cannot select an arbitrary account");
 
   const authRouter = createAuthRouter();
   const registerHandler = authRouter.stack.find(layer =>
@@ -271,6 +339,9 @@ async function runTests() {
         return this;
       },
       query: async query => {
+        if (/IF OBJECT_ID\(N'dbo\.DATTOUR'/i.test(query)) {
+          return { recordset: [] };
+        }
         if (/INSERT INTO dbo\.API_PHIENDANGNHAP/i.test(query)) {
           sessionTableInsertAttempts++;
           const error = new Error("Invalid object name 'dbo.API_PHIENDANGNHAP'.");

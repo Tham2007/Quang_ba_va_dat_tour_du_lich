@@ -1,8 +1,10 @@
 const { SQL_SERVER_CONFIG } = require("../config/env");
 const sqlServerService = require("./sqlserver_sync_service");
+const { applySqlServerMigrations } = require("./sqlserver_migrations");
 
 let sqlServerPool = null;
 let sqlServerVoucherReady = false;
+const bookingSchemaMigrations = new WeakMap();
 
 const REQUIRED_TABLES = [
   "NGUOIDUNG", "DANHMUC", "TOUR", "HINHANH_TOUR", "LICH_TRINH_DETAIL",
@@ -38,6 +40,27 @@ function sqlServerUnavailableDetail(action) {
 
 function useSqlServerVouchers() {
   return Boolean(sqlServerPool && sqlServerVoucherReady);
+}
+
+async function ensureBookingSchema(pool) {
+  if (!pool) throw new Error("SQL Server pool is not connected.");
+  let migration = bookingSchemaMigrations.get(pool);
+  if (!migration) {
+    migration = pool.request().query(`
+      IF OBJECT_ID(N'dbo.DATTOUR', N'U') IS NULL
+        THROW 51030, N'SQL Server schema is missing dbo.DATTOUR; apply Backend/database/schema.sql first.', 1;
+      IF COL_LENGTH(N'dbo.DATTOUR', N'PayloadFingerprint') IS NULL
+        ALTER TABLE dbo.DATTOUR ADD PayloadFingerprint VARCHAR(64) NULL;
+    `);
+    bookingSchemaMigrations.set(pool, migration);
+  }
+  try {
+    await migration;
+  } catch (error) {
+    bookingSchemaMigrations.delete(pool);
+    throw error;
+  }
+  return true;
 }
 
 async function validateSqlServerSchema(pool) {
@@ -86,10 +109,13 @@ async function initDirectSqlServer() {
 
   const pool = await sqlServerService.getPool();
   if (!pool) throw new Error(sqlServerUnavailableDetail("startup"));
-  sqlServerPool = pool;
 
+  const migrationResult = await applySqlServerMigrations(pool);
+  console.log(`[SQL SERVER] Schema is current (${migrationResult.batchCount} migration batches checked).`);
+  await ensureBookingSchema(pool);
   await validateSqlServerSchema(pool);
   await ensureSqlServerVoucherSchema(pool);
+  sqlServerPool = pool;
   console.log(`[SQL SERVER] Connected to ${SQL_SERVER_CONFIG.server}:${SQL_SERVER_CONFIG.port}/${SQL_SERVER_CONFIG.database}.`);
   return true;
 }
@@ -98,6 +124,7 @@ async function getSqlServerPool(maxRetries = 2) {
   if (sqlServerPool && sqlServerPool.connected !== false && typeof sqlServerPool.request === "function") {
     try {
       await sqlServerPool.request().query("SELECT 1");
+      await ensureBookingSchema(sqlServerPool);
       return sqlServerPool;
     } catch (error) {
       sqlServerPool = null;
@@ -109,6 +136,7 @@ async function getSqlServerPool(maxRetries = 2) {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const pool = await sqlServerService.getPool(attempt > 0);
     if (pool && pool.connected !== false && typeof pool.request === "function") {
+      await ensureBookingSchema(pool);
       await ensureSqlServerVoucherSchema(pool);
       sqlServerPool = pool;
       return pool;
@@ -123,6 +151,7 @@ module.exports = {
   setSqlServerTestConnection,
   sqlServerUnavailableDetail,
   useSqlServerVouchers,
+  ensureBookingSchema,
   validateSqlServerSchema,
   ensureSqlServerVoucherSchema,
   initDirectSqlServer,
