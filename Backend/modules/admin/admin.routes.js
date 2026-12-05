@@ -170,10 +170,14 @@ function createAdminRouter() {
     const seenSlots = new Set();
     for (const item of itinerary) {
       const slot = item && `${item.day_number}:${item.sequence}`;
+      const hasTitle = typeof item?.title === "string" && item.title.trim().length >= 2 && item.title.length <= 180;
+      const hasDescription = typeof item?.description === "string" && item.description.trim().length >= 2;
       if (!item || !Number.isInteger(item.day_number) || item.day_number < 1 || item.day_number > 365 ||
         !Number.isInteger(item.sequence) || item.sequence < 1 || item.sequence > 100 ||
-        !itineraryCategories.has(item.category) || typeof item.title !== "string" ||
-        item.title.trim().length < 2 || item.title.length > 180 || seenSlots.has(slot)) {
+        !itineraryCategories.has(item.category) || (!hasTitle && !hasDescription) ||
+        (item.title !== undefined && (typeof item.title !== "string" || item.title.length > 180)) ||
+        (item.description !== undefined && (typeof item.description !== "string" || item.description.length > 4000)) ||
+        seenSlots.has(slot)) {
         return res.status(422).json({ detail: "Thông tin lịch trình không hợp lệ." });
       }
       seenSlots.add(slot);

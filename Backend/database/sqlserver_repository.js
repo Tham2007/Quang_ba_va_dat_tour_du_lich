@@ -255,7 +255,8 @@ async function getTourById(tourId, activeOnly = false, { includeSchedules = fals
       SELECT NgayThu AS day_number,
              ROW_NUMBER() OVER (PARTITION BY MaTour, NgayThu ORDER BY MaLichTrinh) AS sequence,
              N'activity' AS category,
-             TieuDeNgay AS title, NoiDungChiTiet AS description,
+             TieuDeNgay AS title, TieuDeNgay AS day_title,
+             NoiDungChiTiet AS description, CAST(1 AS BIT) AS is_day_summary,
              CAST(N'' AS NVARCHAR(180)) AS location, CAST(NULL AS TIME) AS start_time
       FROM dbo.LICH_TRINH_DETAIL
       WHERE MaTour = t.MaTour
@@ -298,7 +299,8 @@ async function listTours({ activeOnly = false, includeSchedules = false, include
       SELECT NgayThu AS day_number,
              ROW_NUMBER() OVER (PARTITION BY MaTour, NgayThu ORDER BY MaLichTrinh) AS sequence,
              N'activity' AS category,
-             TieuDeNgay AS title, NoiDungChiTiet AS description,
+             TieuDeNgay AS title, TieuDeNgay AS day_title,
+             NoiDungChiTiet AS description, CAST(1 AS BIT) AS is_day_summary,
              CAST(N'' AS NVARCHAR(180)) AS location, CAST(NULL AS TIME) AS start_time
       FROM dbo.LICH_TRINH_DETAIL
       WHERE MaTour = t.MaTour
@@ -398,17 +400,53 @@ async function getTourDetails(tourId, preloadedItinerary = null) {
     console.warn("[SQL SERVER] Stored tour details are invalid JSON:", error.message);
   }
 
-  const rawItinerary = Array.isArray(auditDetails.itinerary) ? auditDetails.itinerary : null;
+  const rawItinerary = Array.isArray(auditDetails.structured_itinerary)
+    ? auditDetails.structured_itinerary
+    : Array.isArray(auditDetails.itinerary) ? auditDetails.itinerary : null;
   const itinerary = rawItinerary
-    ? rawItinerary.map(item => ({
-        day_number: Number(item.day_number || item.day || 1),
-        sequence: Number(item.sequence || 1),
-        category: item.category || "activity",
-        title: item.title || "",
-        description: item.description || "",
-        location: item.location || "",
-        start_time: item.start_time || null
-      }))
+    ? rawItinerary.map(item => {
+        if (Array.isArray(item.activities)) {
+          return {
+            day: Number(item.day || item.day_number || 1),
+            title: item.title || "",
+            activities: item.activities.map(activity => typeof activity === "string" ? {
+              title: "",
+              description: activity,
+              category: "activity"
+            } : ({
+              title: activity.title || "",
+              description: activity.description || "",
+              location: activity.location || "",
+              category: activity.category || "activity",
+              startTime: activity.startTime || activity.start_time || ""
+            }))
+          };
+        }
+        if (item.morning || item.afternoon || item.evening) {
+          return {
+            day: Number(item.day || item.day_number || 1),
+            title: item.title || "",
+            activities: ["morning", "afternoon", "evening"]
+              .filter(period => item[period])
+              .map(period => ({
+                title: "",
+                description: item[period],
+                category: item[`${period}Category`] || "activity"
+              }))
+          };
+        }
+        return {
+            day_number: Number(item.day_number || item.day || 1),
+            sequence: Number(item.sequence || 1),
+            category: item.category || "activity",
+            day_title: item.day_title || item.dayTitle || "",
+            title: item.title || "",
+            description: item.description || "",
+            is_day_summary: Boolean(item.is_day_summary),
+            location: item.location || "",
+            start_time: item.start_time || item.startTime || null
+          };
+      })
     : preloadedItinerary || await listItinerary(tourId);
   return {
     costItems: Array.isArray(auditDetails.cost_items) ? auditDetails.cost_items : [],

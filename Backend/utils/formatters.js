@@ -144,33 +144,51 @@ async function buildDayItineraryFromItems(tourId, preloadedItems = null) {
   const days = new Map();
   for (const item of items) {
     const dayNum = Number(item.day_number);
-    const cleanTitle = String(item.title || "")
-      .replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "")
-      .trim();
+    const rawTitle = String(item.title || "").trim();
+    const periodSuffix = rawTitle.match(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i);
+    const cleanTitle = String(item.day_title || item.dayTitle || rawTitle.replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "")).trim();
     if (!days.has(dayNum)) {
       days.set(dayNum, {
         day: dayNum,
         title: cleanTitle || `Lịch trình ngày ${dayNum}`,
-        morning: "",
-        afternoon: "",
-        evening: "",
-        morningCategory: "transport",
-        afternoonCategory: "activity",
-        eveningCategory: "meal"
+        activities: []
       });
     }
     const dayObj = days.get(dayNum);
     if (cleanTitle && dayObj.title.startsWith("Lịch trình ngày ")) dayObj.title = cleanTitle;
-    const slot = ["morning", "afternoon", "evening"][Number(item.sequence) - 1];
-    const text = item.description || item.title || "";
-    if (slot) {
-      dayObj[slot] = text;
-      dayObj[`${slot}Category`] = item.category || dayObj[`${slot}Category`];
-    } else {
-      dayObj.evening = [dayObj.evening, text].filter(Boolean).join("\n");
+    const text = String(item.description || "").trim();
+    const category = String(item.category || "").toLowerCase();
+    const isLegacyPeriod = item.is_day_summary || periodSuffix || ["morning", "afternoon", "evening"].includes(category) ||
+      /^\s*BUỔI\s+(SÁNG|CHIỀU|TỐI)\s*$/im.test(text);
+    if (isLegacyPeriod) {
+      dayObj.activities.push(...splitLegacyItineraryActivities(text, item.category));
+    } else if (text || rawTitle) {
+      dayObj.activities.push({
+        title: item.day_title || item.dayTitle ? rawTitle : (rawTitle === cleanTitle ? "" : rawTitle),
+        description: text,
+        startTime: item.start_time || item.startTime || "",
+        location: item.location || "",
+        category: item.category || "activity"
+      });
     }
   }
   return Array.from(days.values());
+}
+
+function splitLegacyItineraryActivities(rawText, category = "activity") {
+  const content = String(rawText || "").replace(/^\s*BUỔI\s+(?:SÁNG|CHIỀU|TỐI)\s*$/gim, "").trim();
+  return content.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const time = line.match(/^(\d{1,2}[:h]\d{2}(?:\s*[–—-]\s*\d{1,2}[:h]\d{2})?)\s*[:：-]?\s*(.*)$/i);
+    const details = time ? time[2].trim() : line;
+    const separator = details.indexOf(": ");
+    return {
+      title: separator > 0 ? details.slice(0, separator).trim() : "",
+      description: separator > 0 ? details.slice(separator + 2).trim() : details,
+      startTime: time ? time[1].trim() : "",
+      location: "",
+      category: ["morning", "afternoon", "evening"].includes(String(category).toLowerCase()) ? "activity" : (category || "activity")
+    };
+  });
 }
 
 async function publicTour(t) {
@@ -233,15 +251,23 @@ async function adminTourDetails(tour) {
     notes: item.notes,
     amountPerPerson: Number(item.amount_per_person)
   }));
-  const itinerary = savedItinerary.map(item => ({
-    dayNumber: Number(item.day_number),
-    sequence: Number(item.sequence),
-    category: item.category,
-    title: item.title,
-    description: item.description,
-    location: item.location,
-    startTime: item.start_time
-  }));
+  const itinerary = savedItinerary.map(item => Array.isArray(item.activities)
+    ? {
+        day: Number(item.day || item.day_number),
+        title: item.title || "",
+        activities: item.activities
+      }
+    : {
+        dayNumber: Number(item.day_number),
+        sequence: Number(item.sequence),
+        category: item.category,
+        dayTitle: item.day_title || "",
+        title: item.title || "",
+        description: item.description,
+        is_day_summary: item.is_day_summary,
+        location: item.location,
+        startTime: item.start_time
+      });
   const baseCost = costItems.reduce((sum, item) => sum + item.amountPerPerson, 0);
 
   return {

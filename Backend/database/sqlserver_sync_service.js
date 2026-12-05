@@ -26,10 +26,20 @@ function setPool(p) {
   lastPingTime = p ? Date.now() : 0;
 }
 
-/**
- * Chuẩn hóa danh sách ngày lịch trình thành mảng Day objects chuẩn 3NF:
- * [{ day, day_number, title, morning, afternoon, evening, meals }]
- */
+function legacyItineraryActivities(text, category = "activity") {
+  const content = String(text || "").replace(/^\s*BUỔI\s+(?:SÁNG|CHIỀU|TỐI)\s*$/gim, "").trim();
+  return content.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const time = line.match(/^(\d{1,2}[:h]\d{2}(?:\s*[–—-]\s*\d{1,2}[:h]\d{2})?)\s*[:：-]?\s*(.*)$/i);
+    return {
+      title: "",
+      description: time ? time[2].trim() : line,
+      start_time: time ? time[1].trim() : null,
+      location: "",
+      category: ["morning", "afternoon", "evening"].includes(String(category).toLowerCase()) ? "activity" : (category || "activity")
+    };
+  });
+}
+
 function normalizeItineraryDays(rawItinerary) {
   if (!Array.isArray(rawItinerary) || rawItinerary.length === 0) return [];
   const daysMap = new Map();
@@ -40,35 +50,49 @@ function normalizeItineraryDays(rawItinerary) {
       daysMap.set(dayNum, {
         day: dayNum,
         day_number: dayNum,
-        title: '',
-        morning: '',
-        afternoon: '',
-        evening: '',
+        title: "",
+        activities: [],
         meals: item.meals || item.buaAn || 'Sáng, Trưa, Tối'
       });
     }
     const d = daysMap.get(dayNum);
-    const cleanTitle = String(item.title || '')
-      .replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, '')
-      .trim();
+    const rawTitle = String(item.title || "").trim();
+    const legacyPeriod = rawTitle.match(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i);
+    const cleanTitle = String(item.day_title || item.dayTitle || rawTitle.replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "")).trim();
     if (cleanTitle && (!d.title || d.title.startsWith(`Ngày ${dayNum}`))) {
       d.title = cleanTitle;
     }
-    if (item.morning) d.morning = item.morning;
-    if (item.afternoon) d.afternoon = item.afternoon;
-    if (item.evening) d.evening = item.evening;
-    if (item.description) {
-      const seq = Number(item.sequence || 1);
-      const cat = String(item.category || '').toLowerCase();
-      const titleLower = String(item.title || '').toLowerCase();
-      if (seq === 1 || cat === 'morning' || cat === 'transport' || titleLower.includes('sáng')) {
-        if (!d.morning) d.morning = item.description;
-      } else if (seq === 2 || cat === 'activity' || titleLower.includes('chiều')) {
-        if (!d.afternoon) d.afternoon = item.description;
-      } else if (seq === 3 || cat === 'meal' || titleLower.includes('tối')) {
-        if (!d.evening) d.evening = item.description;
-      } else {
-        d.morning = [d.morning, item.description].filter(Boolean).join('\n');
+    if (Array.isArray(item.activities)) {
+      d.activities.push(...item.activities.map(activity => typeof activity === "string" ? {
+        title: "",
+        description: activity,
+        start_time: null,
+        location: "",
+        category: "activity"
+      } : ({
+        title: String(activity.title || "").trim(),
+        description: String(activity.description || "").trim(),
+        start_time: activity.start_time || activity.startTime || null,
+        location: activity.location || "",
+        category: activity.category || "activity"
+      })).filter(activity => activity.title || activity.description || activity.start_time));
+    } else if (item.morning || item.afternoon || item.evening) {
+      for (const period of ["morning", "afternoon", "evening"]) {
+        d.activities.push(...legacyItineraryActivities(item[period], item[`${period}Category`] || "activity"));
+      }
+    } else if (item.description || rawTitle) {
+      const category = String(item.category || "activity").toLowerCase();
+      if (item.is_day_summary || legacyPeriod || ["morning", "afternoon", "evening"].includes(category) ||
+          /^\s*BUỔI\s+(SÁNG|CHIỀU|TỐI)\s*$/im.test(String(item.description || ""))) {
+        d.activities.push(...legacyItineraryActivities(item.description, item.category));
+      } else if (item.description || rawTitle !== cleanTitle) {
+        d.activities.push({
+          title: item.day_title || item.dayTitle ? rawTitle : (rawTitle === cleanTitle ? "" : rawTitle),
+          description: String(item.description || "").trim(),
+          start_time: item.start_time || item.startTime || null,
+          location: item.location || "",
+          category: item.category || "activity"
+        });
       }
     }
     if (item.meals || item.buaAn) d.meals = item.meals || item.buaAn;
@@ -78,14 +102,13 @@ function normalizeItineraryDays(rawItinerary) {
 
 function itineraryRowValues(day) {
   const title = (day.title || `Khám phá ngày ${day.day}`).slice(0, 200);
-  const parts = [];
-  if (day.morning) parts.push(`BUỔI SÁNG\n${day.morning}`);
-  if (day.afternoon) parts.push(`BUỔI CHIỀU\n${day.afternoon}`);
-  if (day.evening) parts.push(`BUỔI TỐI\n${day.evening}`);
-  if (day.description && parts.length === 0) parts.push(day.description);
+  const parts = (day.activities || []).map(activity => {
+    const heading = [activity.start_time, activity.title].filter(Boolean).join(" - ");
+    return [heading, activity.description].filter(Boolean).join(": ");
+  }).filter(Boolean);
   return {
     title,
-    description: parts.length > 0 ? parts.join("\n\n") : "Tham quan theo chương trình",
+    description: parts.length > 0 ? parts.join("\n") : "Chương trình chi tiết sẽ được cập nhật.",
     meals: (day.meals || "Sáng, Trưa, Tối").slice(0, 100)
   };
 }
@@ -508,10 +531,10 @@ async function updateTour(tourId, patchData, userId = null) {
     if (rawItin) {
       const parsedItin = (typeof rawItin === 'string') ? JSON.parse(rawItin) : rawItin;
       normalizedItin = normalizeItineraryDays(parsedItin);
+      const delReq = new mssql.Request(tx);
+      delReq.input('mt', mssql.Int, maTour);
+      await delReq.query('DELETE FROM dbo.LICH_TRINH_DETAIL WHERE MaTour = @mt');
       if (normalizedItin.length > 0) {
-        const delReq = new mssql.Request(tx);
-        delReq.input('mt', mssql.Int, maTour);
-        await delReq.query('DELETE FROM dbo.LICH_TRINH_DETAIL WHERE MaTour = @mt');
         await insertItineraryRows(tx, maTour, normalizedItin);
       }
     }
@@ -617,10 +640,10 @@ async function replaceTourDetails(tourId, details, userId = null) {
 
     // 2. Cập nhật chi tiết lịch trình trong dbo.LICH_TRINH_DETAIL
     const normalizedItin = normalizeItineraryDays(details.itinerary);
+    const delReq = new mssql.Request(tx);
+    delReq.input('mt', mssql.Int, maTour);
+    await delReq.query('DELETE FROM dbo.LICH_TRINH_DETAIL WHERE MaTour = @mt');
     if (normalizedItin.length > 0) {
-      const delReq = new mssql.Request(tx);
-      delReq.input('mt', mssql.Int, maTour);
-      await delReq.query('DELETE FROM dbo.LICH_TRINH_DETAIL WHERE MaTour = @mt');
       await insertItineraryRows(tx, maTour, normalizedItin);
     }
 

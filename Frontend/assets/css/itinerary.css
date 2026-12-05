@@ -279,7 +279,7 @@
   margin-bottom: 1rem;
 }
 
-/* Các buổi trong ngày: Sáng / Trưa / Tối */
+/* Individual activities within a tour day */
 .day-period-block {
   display: flex;
   gap: 1rem;
@@ -318,6 +318,11 @@
   text-transform: uppercase;
   letter-spacing: 0.5px;
   margin-bottom: 0.35rem;
+}
+
+.itinerary-activity-row .period-content h6 {
+  text-transform: none;
+  letter-spacing: normal;
 }
 
 .period-content p {

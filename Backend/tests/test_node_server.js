@@ -12,7 +12,7 @@ const repository = require("../database/sqlserver_repository");
 const sqlServerService = require("../database/sqlserver_sync_service");
 const { ensureBookingSchema, validateSqlServerSchema } = require("../database/sqlserver");
 const { MIGRATION_FILES, splitSqlBatches } = require("../database/sqlserver_migrations");
-const { availableSeatsForSchedule, publicSchedule } = require("../utils/formatters");
+const { availableSeatsForSchedule, publicSchedule, buildDayItineraryFromItems } = require("../utils/formatters");
 const { hashPassword, verifyPassword } = require("../utils/crypto");
 const { createAuthRouter } = require("../modules/auth/auth.routes");
 const authMiddleware = require("../middleware/auth");
@@ -33,6 +33,30 @@ async function runTests() {
     passed++;
     console.log(`[PASS] ${name}`);
   };
+
+  const groupedItinerary = await buildDayItineraryFromItems("TEST-TOUR", [
+    {
+      day_number: 1, sequence: 1, day_title: "Ngày 1: Khởi hành",
+      title: "Đón khách", description: "Xe đón tại điểm hẹn", start_time: "08:00", category: "transport"
+    },
+    {
+      day_number: 1, sequence: 2, day_title: "Ngày 1: Khởi hành",
+      title: "Tham quan", description: "Tham quan vịnh", start_time: "10:00", category: "activity"
+    },
+    {
+      day_number: 2, sequence: 1, day_title: "Ngày 2: Trải nghiệm",
+      title: "Ngày 2: Trải nghiệm", description: "BUỔI SÁNG\n08:00 - Ăn sáng\nBUỔI TỐI\n19:00 - Ăn tối",
+      is_day_summary: true, category: "activity"
+    }
+  ]);
+  check("Itinerary API groups activities by day and migrates legacy time slots", () => {
+    assert.equal(groupedItinerary.length, 2);
+    assert.equal(groupedItinerary[0].activities.length, 2);
+    assert.deepEqual(groupedItinerary[0].activities.map(activity => activity.startTime), ["08:00", "10:00"]);
+    assert.equal(groupedItinerary[0].title, "Ngày 1: Khởi hành");
+    assert.deepEqual(groupedItinerary[1].activities.map(activity => activity.startTime), ["08:00", "19:00"]);
+    assert.ok(groupedItinerary[1].activities.every(activity => !/BUỔI\s+(SÁNG|CHIỀU|TỐI)/i.test(activity.description)));
+  });
 
   const expectedTables = [
     "NGUOIDUNG", "DANHMUC", "TOUR", "HINHANH_TOUR", "LICH_TRINH_DETAIL",
@@ -354,6 +378,8 @@ async function runTests() {
   assert.equal(statements.length, 2);
   assert.ok(catalogQuery);
   assert.match(catalogQuery, /ItineraryRows/);
+  assert.match(catalogQuery, /is_day_summary/);
+  assert.match(catalogQuery, /day_title/);
   assert.doesNotMatch(catalogQuery, /\bt\.TourCode\b|\bt\.Slug\b|\bh\.ThuTu\b|\bThuTu\b/);
   assert.match(catalogQuery, /ROW_NUMBER\(\) OVER/);
   passed++;
@@ -415,6 +441,8 @@ async function runTests() {
   assert.equal(legacyTour.transport, "Xe du lịch đời mới");
   assert.equal(legacyTour.preloaded_schedules.length, 1);
   assert.equal(legacyTour.preloaded_itinerary.length, 1);
+  assert.match(detailSql, /is_day_summary/);
+  assert.match(detailSql, /day_title/);
   assert.doesNotMatch(detailSql, /\bt\.(TourCode|Slug|Region|Duration|Departure|Transport|ItineraryJson|OriginalPrice|FlashSale|Badge|InclusionsJson|ExclusionsJson|TermsJson|UpdatedAt)\b|\bh\.ThuTu\b|\bThuTu\b/);
   assert.match(detailSql, /ROW_NUMBER\(\) OVER/);
   passed++;

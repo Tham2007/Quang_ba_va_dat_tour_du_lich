@@ -1387,9 +1387,11 @@ async function openItineraryModal(tourId) {
       {
         day: 1,
         title: "Khởi hành & Trải nghiệm điểm đến",
-        morning: "08:00 Hướng dẫn viên và xe limousine Delta Travel đón quý khách theo điểm hẹn, bắt đầu chuyến đi.",
-        afternoon: "12:00 Quý khách nhận phòng / lên du thuyền, thưởng thức bữa trưa với thực đơn đặc sản địa phương.",
-        evening: "18:30 Dùng bữa tối lãng mạn, tự do dạo phố đêm, thưởng ngoạn cảnh đẹp và tham gia các hoạt động giải trí."
+        activities: [
+          { startTime: "08:00", description: "Hướng dẫn viên và xe limousine Delta Travel đón quý khách theo điểm hẹn, bắt đầu chuyến đi.", category: "transport" },
+          { startTime: "12:00", description: "Quý khách nhận phòng / lên du thuyền, thưởng thức bữa trưa với thực đơn đặc sản địa phương.", category: "activity" },
+          { startTime: "18:30", description: "Dùng bữa tối lãng mạn, tự do dạo phố đêm, thưởng ngoạn cảnh đẹp và tham gia các hoạt động giải trí.", category: "meal" }
+        ]
       }
     ];
   }
@@ -1400,7 +1402,7 @@ async function openItineraryModal(tourId) {
     })[char]);
   }
 
-  function renderPeriodActivities(rawText) {
+  function renderActivityDescription(rawText) {
     if (!rawText) return '<p class="text-muted fst-italic mb-0">Chưa có thông tin chi tiết.</p>';
     const text = String(rawText).trim();
     if (!text) return '<p class="text-muted fst-italic mb-0">Chưa có thông tin chi tiết.</p>';
@@ -1442,74 +1444,106 @@ async function openItineraryModal(tourId) {
     return `<div class="itinerary-milestones-list">${itemsHtml}</div>`;
   }
 
+  function parseLegacyItineraryActivities(rawText, category = "activity") {
+    return String(rawText || "").replace(/^\s*BUỔI\s+(?:SÁNG|CHIỀU|TỐI)\s*$/gim, "")
+      .split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+        const time = line.match(/^(\d{1,2}[:h]\d{2}(?:\s*[–—-]\s*\d{1,2}[:h]\d{2})?)\s*[:：-]?\s*(.*)$/i);
+        const details = time ? time[2].trim() : line;
+        const separator = details.indexOf(": ");
+        return {
+          title: separator > 0 ? details.slice(0, separator).trim() : "",
+          description: separator > 0 ? details.slice(separator + 2).trim() : details,
+          startTime: time ? time[1].trim() : "",
+          location: "",
+          category: ["morning", "afternoon", "evening"].includes(String(category).toLowerCase()) ? "activity" : category
+        };
+      });
+  }
+
+  function normalizeItineraryDays(days) {
+    if (!Array.isArray(days)) return [];
+    if (days.some(day => day.day_number || day.dayNumber || day.sequence)) {
+      const grouped = new Map();
+      for (const item of days) {
+        const dayNumber = Number(item.day_number || item.dayNumber || item.day || 1);
+        if (!grouped.has(dayNumber)) {
+          grouped.set(dayNumber, { day: dayNumber, title: item.day_title || item.dayTitle || "", activities: [] });
+        }
+        const day = grouped.get(dayNumber);
+        const title = String(item.title || "").trim();
+        const legacyPeriod = title.match(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i);
+        if (item.is_day_summary || legacyPeriod ||
+            ["morning", "afternoon", "evening"].includes(String(item.category || "").toLowerCase()) ||
+            /^\s*BUỔI\s+(SÁNG|CHIỀU|TỐI)\s*$/im.test(String(item.description || ""))) {
+          day.activities.push(...parseLegacyItineraryActivities(item.description, item.category));
+        } else if (item.description || (title && title !== day.title)) {
+          day.activities.push({
+            title: title === day.title ? "" : title,
+            description: item.description || "",
+            startTime: item.startTime || item.start_time || "",
+            location: item.location || "",
+            category: item.category || "activity"
+          });
+        }
+        if (!day.title && (item.day_title || item.dayTitle || title)) {
+          day.title = item.day_title || item.dayTitle || title.replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "").trim();
+        }
+      }
+      return [...grouped.values()];
+    }
+
+    return days.map((day, index) => {
+      const dayNumber = Number(day.day || day.day_number || index + 1);
+      let activities = Array.isArray(day.activities)
+        ? day.activities.map(activity => typeof activity === "string" ? {
+            title: "",
+            description: activity,
+            startTime: "",
+            location: "",
+            category: "activity"
+          } : ({
+            title: activity.title || "",
+            description: activity.description || "",
+            startTime: activity.startTime || activity.start_time || "",
+            location: activity.location || "",
+            category: activity.category || "activity"
+          }))
+        : [];
+      if (!activities.length && typeof day.activities === "string") {
+        activities = parseLegacyItineraryActivities(day.activities);
+      }
+      if (!activities.length) {
+        activities = ["morning", "afternoon", "evening"]
+          .flatMap(period => parseLegacyItineraryActivities(day[period] || "", day[`${period}Category`] || "activity"));
+      }
+      return { day: dayNumber, title: day.title || `Khám phá ngày ${dayNumber}`, activities };
+    });
+  }
+
+  itineraryDays = normalizeItineraryDays(itineraryDays);
+
   const timelineEl = document.getElementById("itineraryTimeline");
   if (timelineEl) {
     timelineEl.innerHTML = itineraryDays.map((day, idx) => {
       const dayNum = day.day || (idx + 1);
       const dayTitle = day.title || `Khám phá ngày ${dayNum}`;
-      if (Array.isArray(day.activities)) {
-        return `
-          <div class="itinerary-day-card">
-            <div class="itinerary-day-badge">${dayNum}</div>
-            <h5 class="itinerary-day-title">Ngày ${dayNum}: ${escapeHtml(dayTitle)}</h5>
-            ${day.activities.map(activity => `
-              <div class="day-period-block">
-                <div class="period-icon-wrap period-morning"><i class="bi bi-calendar-check"></i></div>
-                <div class="period-content">
-                  <h6>${escapeHtml([activity.startTime, activity.title].filter(Boolean).join(" · "))}</h6>
-                  ${renderPeriodActivities(activity.description || "")}
-                  ${activity.location ? `<small class="text-muted d-block mt-1"><i class="bi bi-geo-alt me-1"></i>${escapeHtml(activity.location)}</small>` : ""}
-                </div>
-              </div>
-            `).join("")}
-          </div>`;
-      }
-      const morningText = day.morning || day.activities || "Hoạt động tham quan buổi sáng theo hướng dẫn viên.";
-      const afternoonText = day.afternoon || "Hoạt động buổi chiều và khám phá các danh lam thắng cảnh tiêu biểu.";
-      const eveningText = day.evening || "Hoạt động buổi tối, ăn tối và tự do dạo chơi.";
-
       const dayPrefix = isEn ? "Day " : "Ngày ";
-      const morningLabel = isEn ? "Morning" : "Buổi Sáng";
-      const afternoonLabel = isEn ? "Afternoon" : "Buổi Chiều";
-      const eveningLabel = isEn ? "Evening" : "Buổi Tối";
-
       return `
         <div class="itinerary-day-card">
           <div class="itinerary-day-badge">${dayNum}</div>
           <h5 class="itinerary-day-title">${dayPrefix}${dayNum}: ${escapeHtml(dayTitle)}</h5>
-
-          <!-- Buổi Sáng -->
-          <div class="day-period-block">
-            <div class="period-icon-wrap period-morning">
-              <i class="bi bi-brightness-alt-high-fill"></i>
-            </div>
-            <div class="period-content">
-              <h6>${morningLabel}</h6>
-              ${renderPeriodActivities(morningText)}
-            </div>
-          </div>
-
-          <!-- Buổi Chiều -->
-          <div class="day-period-block">
-            <div class="period-icon-wrap period-afternoon">
-              <i class="bi bi-sun-fill"></i>
-            </div>
-            <div class="period-content">
-              <h6>${afternoonLabel}</h6>
-              ${renderPeriodActivities(afternoonText)}
-            </div>
-          </div>
-
-          <!-- Buổi Tối -->
-          <div class="day-period-block">
-            <div class="period-icon-wrap period-evening">
-              <i class="bi bi-moon-stars-fill"></i>
-            </div>
-            <div class="period-content">
-              <h6>${eveningLabel}</h6>
-              ${renderPeriodActivities(eveningText)}
-            </div>
-          </div>
+            ${day.activities.length > 0 ? day.activities.map(activity => {
+              const heading = [activity.startTime, activity.title].filter(Boolean).join(" · ");
+              return `
+                <div class="day-period-block itinerary-activity-row">
+                  <div class="period-icon-wrap"><i class="bi bi-geo-alt"></i></div>
+                  <div class="period-content">
+                    ${heading ? `<h6>${escapeHtml(heading)}</h6>` : ""}
+                    ${renderActivityDescription(activity.description || "")}
+                    ${activity.location ? `<small class="text-muted d-block mt-1"><i class="bi bi-geo-alt me-1"></i>${escapeHtml(activity.location)}</small>` : ""}
+                  </div>
+                </div>`;
+            }).join("") : '<p class="text-muted fst-italic mb-0">Chưa có hoạt động chi tiết.</p>'}
         </div>
       `;
     }).join("");

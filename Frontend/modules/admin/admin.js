@@ -1698,29 +1698,79 @@ function groupStructuredItinerary(items) {
   if (!Array.isArray(items) || items.length === 0) return [];
   const days = new Map();
   for (const item of items) {
-    const dayNum = Number(item.dayNumber || item.day_number || 1);
-    const cleanTitle = String(item.title || "")
-      .replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "")
-      .trim();
+    const dayNum = Number(item.dayNumber || item.day_number || item.day || 1);
+    if (Array.isArray(item.activities)) {
+      if (!days.has(dayNum)) {
+        days.set(dayNum, {
+          day: dayNum,
+          title: item.title || `Lịch trình ngày ${dayNum}`,
+          activities: []
+        });
+      }
+      const day = days.get(dayNum);
+      if (item.title) day.title = item.title;
+      day.activities.push(...item.activities.map(activity => typeof activity === "string" ? {
+        title: "",
+        description: activity,
+        startTime: "",
+        location: "",
+        category: "activity"
+      } : ({
+        title: activity.title || "",
+        description: activity.description || "",
+        startTime: activity.startTime || activity.start_time || "",
+        location: activity.location || "",
+        category: activity.category || "activity"
+      })));
+      continue;
+    }
+    const rawTitle = String(item.title || "").trim();
+    const legacyPeriod = rawTitle.match(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i);
+    const cleanTitle = String(item.dayTitle || item.day_title || rawTitle.replace(/\s*-\s*Buổi\s+(sáng|chiều|tối)\s*$/i, "")).trim();
     if (!days.has(dayNum)) {
       days.set(dayNum, {
         day: dayNum,
-        title: (cleanTitle && !cleanTitle.startsWith("Ngày ")) ? cleanTitle : `Lịch trình ngày ${dayNum}`
+        title: (cleanTitle && !cleanTitle.startsWith("Ngày ")) ? cleanTitle : `Lịch trình ngày ${dayNum}`,
+        activities: []
       });
     }
     const day = days.get(dayNum);
     const cat = String(item.category || "").toLowerCase();
-    const slot = (cat === "morning" || item.sequence === 1) ? "morning" :
-                 (cat === "afternoon" || item.sequence === 2) ? "afternoon" :
-                 (cat === "evening" || item.sequence === 3) ? "evening" :
-                 ["morning", "afternoon", "evening"][(item.sequence || 1) - 1] || "evening";
-    day[slot] = item.description || item.title || "";
-    day[`${slot}Category`] = item.category || "activity";
+    const description = String(item.description || "").trim();
+    const activityTitle = legacyPeriod ? "" : rawTitle;
+    if (item.is_day_summary || legacyPeriod || ["morning", "afternoon", "evening"].includes(cat) ||
+        /^\s*BUỔI\s+(SÁNG|CHIỀU|TỐI)\s*$/im.test(description)) {
+      day.activities.push(...splitLegacyItineraryActivity(description, item.category));
+    } else if (description || activityTitle) {
+      day.activities.push({
+        title: activityTitle,
+        description,
+        startTime: item.startTime || item.start_time || "",
+        location: item.location || "",
+        category: item.category || "activity"
+      });
+    }
     if (cleanTitle && (!day.title || day.title.startsWith("Lịch trình ngày"))) {
       day.title = cleanTitle;
     }
   }
   return [...days.values()].sort((a, b) => a.day - b.day);
+}
+
+function splitLegacyItineraryActivity(text, category = "activity") {
+  return String(text || "").replace(/^\s*BUỔI\s+(?:SÁNG|CHIỀU|TỐI)\s*$/gim, "")
+    .split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const time = line.match(/^(\d{1,2}[:h]\d{2}(?:\s*[–—-]\s*\d{1,2}[:h]\d{2})?)\s*[:：-]?\s*(.*)$/i);
+    const details = time ? time[2].trim() : line;
+    const separator = details.indexOf(": ");
+    return {
+      title: separator > 0 ? details.slice(0, separator).trim() : "",
+      description: separator > 0 ? details.slice(separator + 2).trim() : details,
+      startTime: time ? time[1].trim() : "",
+      location: "",
+      category: ["morning", "afternoon", "evening"].includes(String(category).toLowerCase()) ? "activity" : category
+    };
+  });
 }
 
 function renderAdminCostItems(items) {
@@ -1826,9 +1876,11 @@ function renderAdminItineraryDays(itinerary) {
       {
         day: 1,
         title: "Khởi hành - Đến điểm đến nghỉ dưỡng",
-        morning: "08:00 Xe Limousine đón khách, xuất phát di chuyển theo lịch trình.",
-        afternoon: "12:00 Làm thủ tục nhận phòng / lên du thuyền, dùng bữa trưa đặc sản.",
-        evening: "18:30 Thưởng thức bữa tối, tự do dạo chơi hoặc tham gia hoạt động buổi tối."
+        activities: [
+          { startTime: "08:00", description: "Xe Limousine đón khách, xuất phát di chuyển theo lịch trình.", category: "transport" },
+          { startTime: "12:00", description: "Làm thủ tục nhận phòng / lên du thuyền, dùng bữa trưa đặc sản.", category: "activity" },
+          { startTime: "18:30", description: "Thưởng thức bữa tối, tự do dạo chơi hoặc tham gia hoạt động buổi tối.", category: "meal" }
+        ]
       }
     ];
   }
@@ -1848,36 +1900,60 @@ function renderAdminItineraryDays(itinerary) {
             <i class="bi bi-trash3-fill"></i> Xóa ngày
           </button>
         </div>
-
-        <div class="row g-2">
-          <div class="col-md-4">
-            <label class="form-label small fw-bold text-warning-emphasis d-flex align-items-center gap-1 mb-1">
-              <i class="bi bi-brightness-alt-high-fill text-warning"></i> Buổi Sáng:
-            </label>
-            <textarea class="form-control form-control-sm admin-itinerary-morning" rows="3" placeholder="Chi tiết hoạt động buổi sáng...">${escapeAdminHtml(item.morning || '')}</textarea>
-            ${adminItineraryCategorySelect("morning", item.morningCategory || "transport")}
-          </div>
-          <div class="col-md-4">
-            <label class="form-label small fw-bold text-primary-emphasis d-flex align-items-center gap-1 mb-1">
-              <i class="bi bi-sun-fill text-primary"></i> Buổi Chiều:
-            </label>
-            <textarea class="form-control form-control-sm admin-itinerary-afternoon" rows="3" placeholder="Chi tiết hoạt động buổi chiều...">${escapeAdminHtml(item.afternoon || '')}</textarea>
-            ${adminItineraryCategorySelect("afternoon", item.afternoonCategory || "activity")}
-          </div>
-          <div class="col-md-4">
-            <label class="form-label small fw-bold text-info-emphasis d-flex align-items-center gap-1 mb-1">
-              <i class="bi bi-moon-stars-fill text-info"></i> Buổi Tối:
-            </label>
-            <textarea class="form-control form-control-sm admin-itinerary-evening" rows="3" placeholder="Chi tiết hoạt động buổi tối...">${escapeAdminHtml(item.evening || '')}</textarea>
-            ${adminItineraryCategorySelect("evening", item.eveningCategory || "meal")}
-          </div>
+        <div class="admin-itinerary-activities d-flex flex-column gap-2">
+          ${normalizeAdminItineraryActivities(item).map(activity => renderAdminItineraryActivity(activity)).join("")}
         </div>
+        <button type="button" class="btn btn-sm btn-outline-primary align-self-start mt-2" onclick="addAdminItineraryActivity(this)">
+          <i class="bi bi-plus-circle me-1"></i>Thêm hoạt động
+        </button>
       </div>
     `;
   }).join("");
 }
 
-function adminItineraryCategorySelect(period, selected) {
+function normalizeAdminItineraryActivities(day) {
+  if (Array.isArray(day.activities)) {
+    return day.activities.map(activity => ({
+      title: activity.title || "",
+      description: activity.description || "",
+      startTime: activity.startTime || activity.start_time || "",
+      location: activity.location || "",
+      category: activity.category || "activity"
+    }));
+  }
+  return ["morning", "afternoon", "evening"].flatMap(period =>
+    splitLegacyItineraryActivity(day[period] || "", day[`${period}Category`] || period)
+  );
+}
+
+function renderAdminItineraryActivity(activity = {}) {
+  return `
+    <div class="admin-itinerary-activity-row row g-2 align-items-start border rounded-3 p-2 mx-0">
+      <div class="col-sm-2">
+        <label class="form-label small mb-1">Giờ</label>
+        <input type="time" class="form-control form-control-sm admin-itinerary-activity-time" value="${escapeAdminHtml(activity.startTime || '')}">
+      </div>
+      <div class="col-sm-3">
+        <label class="form-label small mb-1">Tên hoạt động</label>
+        <input type="text" class="form-control form-control-sm admin-itinerary-activity-title" value="${escapeAdminHtml(activity.title || '')}" placeholder="Ví dụ: Tham quan vịnh">
+      </div>
+      <div class="col-sm-4">
+        <label class="form-label small mb-1">Mô tả</label>
+        <textarea class="form-control form-control-sm admin-itinerary-activity-description" rows="2" placeholder="Nhập nội dung hoạt động...">${escapeAdminHtml(activity.description || '')}</textarea>
+      </div>
+      <div class="col-sm-2">
+        <label class="form-label small mb-1">Loại</label>
+        ${adminItineraryCategorySelect(activity.category || "activity")}
+      </div>
+      <div class="col-sm-1 d-flex align-items-end">
+        <button type="button" class="btn btn-sm btn-outline-danger w-100" onclick="removeAdminItineraryActivity(this)" aria-label="Xóa hoạt động" title="Xóa hoạt động">
+          <i class="bi bi-trash3"></i>
+        </button>
+      </div>
+    </div>`;
+}
+
+function adminItineraryCategorySelect(selected) {
   const categories = [
     ["transport", "Di chuyển"],
     ["meal", "Ăn uống"],
@@ -1886,7 +1962,7 @@ function adminItineraryCategorySelect(period, selected) {
     ["team_building", "Teambuilding"],
     ["note", "Thông tin khác"]
   ];
-  return `<select class="form-select form-select-sm admin-itinerary-category admin-itinerary-${period}-category" aria-label="Loại hoạt động">${categories.map(([value, label]) => `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("")}</select>`;
+  return `<select class="form-select form-select-sm admin-itinerary-activity-category" aria-label="Loại hoạt động">${categories.map(([value, label]) => `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("")}</select>`;
 }
 
 function escapeAdminHtml(str) {
@@ -1917,29 +1993,12 @@ function addAdminItineraryDay() {
         </button>
       </div>
 
-      <div class="row g-2">
-        <div class="col-md-4">
-          <label class="form-label small fw-bold text-warning-emphasis d-flex align-items-center gap-1 mb-1">
-            <i class="bi bi-brightness-alt-high-fill text-warning"></i> Buổi Sáng:
-          </label>
-          <textarea class="form-control form-control-sm admin-itinerary-morning" rows="3" placeholder="Chi tiết hoạt động buổi sáng..."></textarea>
-          ${adminItineraryCategorySelect("morning", "transport")}
-        </div>
-        <div class="col-md-4">
-          <label class="form-label small fw-bold text-primary-emphasis d-flex align-items-center gap-1 mb-1">
-            <i class="bi bi-sun-fill text-primary"></i> Buổi Chiều:
-          </label>
-          <textarea class="form-control form-control-sm admin-itinerary-afternoon" rows="3" placeholder="Chi tiết hoạt động buổi chiều..."></textarea>
-          ${adminItineraryCategorySelect("afternoon", "activity")}
-        </div>
-        <div class="col-md-4">
-          <label class="form-label small fw-bold text-info-emphasis d-flex align-items-center gap-1 mb-1">
-            <i class="bi bi-moon-stars-fill text-info"></i> Buổi Tối:
-          </label>
-          <textarea class="form-control form-control-sm admin-itinerary-evening" rows="3" placeholder="Chi tiết hoạt động buổi tối..."></textarea>
-          ${adminItineraryCategorySelect("evening", "meal")}
-        </div>
+      <div class="admin-itinerary-activities d-flex flex-column gap-2">
+        ${renderAdminItineraryActivity()}
       </div>
+      <button type="button" class="btn btn-sm btn-outline-primary align-self-start mt-2" onclick="addAdminItineraryActivity(this)">
+        <i class="bi bi-plus-circle me-1"></i>Thêm hoạt động
+      </button>
     </div>
   `;
 
@@ -1950,6 +2009,27 @@ function addAdminItineraryDay() {
     addedCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
     addedCard.querySelector(".admin-itinerary-title")?.focus();
   }
+}
+
+function addAdminItineraryActivity(button) {
+  const card = button.closest(".admin-itinerary-day-card");
+  const list = card?.querySelector(".admin-itinerary-activities");
+  if (!list) return;
+  list.insertAdjacentHTML("beforeend", renderAdminItineraryActivity());
+  list.lastElementChild?.querySelector(".admin-itinerary-activity-time")?.focus();
+}
+
+function removeAdminItineraryActivity(button) {
+  const row = button.closest(".admin-itinerary-activity-row");
+  const list = row?.parentElement;
+  if (!row || !list) return;
+  if (list.querySelectorAll(".admin-itinerary-activity-row").length <= 1) {
+    row.querySelectorAll("input, textarea").forEach(field => { field.value = ""; });
+    const category = row.querySelector(".admin-itinerary-activity-category");
+    if (category) category.value = "activity";
+    return;
+  }
+  row.remove();
 }
 
 function removeAdminItineraryDay(btn) {
@@ -2067,30 +2147,27 @@ async function handleSaveTourSubmit(e) {
   dayCards.forEach((card, idx) => {
     const dayNum = idx + 1;
     const dayTitle = card.querySelector(".admin-itinerary-title")?.value.trim() || `Ngày ${dayNum}: Lịch trình khám phá`;
-    const morning = card.querySelector(".admin-itinerary-morning")?.value.trim() || "Hoạt động buổi sáng theo lịch trình.";
-    const afternoon = card.querySelector(".admin-itinerary-afternoon")?.value.trim() || "Hoạt động buổi chiều theo lịch trình.";
-    const evening = card.querySelector(".admin-itinerary-evening")?.value.trim() || "Hoạt động buổi tối, nghỉ ngơi.";
-    itinerary.push({
-      day: dayNum,
-      title: dayTitle,
-      morning,
-      afternoon,
-      evening
-    });
-    [
-      ["morning", morning],
-      ["afternoon", afternoon],
-      ["evening", evening]
-    ].forEach(([period, description], periodIndex) => {
-      const field = card.querySelector(`.admin-itinerary-${period}-category`);
+    const activities = Array.from(card.querySelectorAll(".admin-itinerary-activity-row"))
+      .map(row => ({
+        title: row.querySelector(".admin-itinerary-activity-title")?.value.trim() || "",
+        description: row.querySelector(".admin-itinerary-activity-description")?.value.trim() || "",
+        startTime: row.querySelector(".admin-itinerary-activity-time")?.value || "",
+        location: "",
+        category: row.querySelector(".admin-itinerary-activity-category")?.value || "activity"
+      }))
+      .filter(activity => activity.title || activity.description);
+    const day = { day: dayNum, title: dayTitle, activities };
+    itinerary.push(day);
+    activities.forEach((activity, activityIndex) => {
       structuredItinerary.push({
         day_number: dayNum,
-        sequence: periodIndex + 1,
-        category: field?.value || (period === "evening" ? "meal" : "activity"),
-        title: `${dayTitle} - ${period === "morning" ? "Buổi sáng" : period === "afternoon" ? "Buổi chiều" : "Buổi tối"}`,
-        description,
-        location: "",
-        start_time: null
+        sequence: activityIndex + 1,
+        category: activity.category,
+        day_title: dayTitle,
+        title: activity.title,
+        description: activity.description,
+        location: activity.location,
+        start_time: activity.startTime || null
       });
     });
   });
