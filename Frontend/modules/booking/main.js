@@ -1528,10 +1528,26 @@ async function openItineraryModal(tourId) {
       const dayNum = day.day || (idx + 1);
       const dayTitle = day.title || `Khám phá ngày ${dayNum}`;
       const dayPrefix = isEn ? "Day " : "Ngày ";
-      return `
-        <div class="itinerary-day-card">
-          <div class="itinerary-day-badge">${dayNum}</div>
-          <h5 class="itinerary-day-title">${dayPrefix}${dayNum}: ${escapeHtml(dayTitle)}</h5>
+      if (day.schedule) {
+        const scheduleLabel = isEn ? "Daily schedule" : "Lịch trình chi tiết";
+        return `
+          <div class="itinerary-day-card">
+            <div class="itinerary-day-badge">${dayNum}</div>
+            <h5 class="itinerary-day-title">${dayPrefix}${dayNum}: ${escapeHtml(dayTitle)}</h5>
+            <div class="day-period-block">
+              <div class="period-icon-wrap period-morning"><i class="bi bi-clock-history"></i></div>
+              <div class="period-content">
+                <h6>${scheduleLabel}</h6>
+                ${renderActivityDescription(day.schedule)}
+              </div>
+            </div>
+          </div>`;
+      }
+      if (Array.isArray(day.activities)) {
+        return `
+          <div class="itinerary-day-card">
+            <div class="itinerary-day-badge">${dayNum}</div>
+            <h5 class="itinerary-day-title">${dayPrefix}${dayNum}: ${escapeHtml(dayTitle)}</h5>
             ${day.activities.length > 0 ? day.activities.map(activity => {
               const heading = [activity.startTime, activity.title].filter(Boolean).join(" · ");
               return `
@@ -1544,6 +1560,27 @@ async function openItineraryModal(tourId) {
                   </div>
                 </div>`;
             }).join("") : '<p class="text-muted fst-italic mb-0">Chưa có hoạt động chi tiết.</p>'}
+          </div>`;
+      }
+      const morningText = day.morning || "Hoạt động tham quan buổi sáng theo hướng dẫn viên.";
+      const afternoonText = day.afternoon || "Hoạt động buổi chiều và khám phá các danh lam thắng cảnh tiêu biểu.";
+      const eveningText = day.evening || "Hoạt động buổi tối, ăn tối và tự do dạo chơi.";
+      return `
+        <div class="itinerary-day-card">
+          <div class="itinerary-day-badge">${dayNum}</div>
+          <h5 class="itinerary-day-title">${dayPrefix}${dayNum}: ${escapeHtml(dayTitle)}</h5>
+          <div class="day-period-block">
+            <div class="period-icon-wrap period-morning"><i class="bi bi-sunrise"></i></div>
+            <div class="period-content"><h6>Buổi sáng</h6>${renderActivityDescription(morningText)}</div>
+          </div>
+          <div class="day-period-block">
+            <div class="period-icon-wrap period-afternoon"><i class="bi bi-sun"></i></div>
+            <div class="period-content"><h6>Buổi chiều</h6>${renderActivityDescription(afternoonText)}</div>
+          </div>
+          <div class="day-period-block">
+            <div class="period-icon-wrap period-evening"><i class="bi bi-moon-stars"></i></div>
+            <div class="period-content"><h6>Buổi tối</h6>${renderActivityDescription(eveningText)}</div>
+          </div>
         </div>
       `;
     }).join("");

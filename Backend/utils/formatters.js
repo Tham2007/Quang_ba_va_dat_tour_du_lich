@@ -151,7 +151,8 @@ async function buildDayItineraryFromItems(tourId, preloadedItems = null) {
       days.set(dayNum, {
         day: dayNum,
         title: cleanTitle || `Lịch trình ngày ${dayNum}`,
-        activities: []
+        activities: [],
+        entries: []
       });
     }
     const dayObj = days.get(dayNum);
@@ -160,6 +161,11 @@ async function buildDayItineraryFromItems(tourId, preloadedItems = null) {
     const category = String(item.category || "").toLowerCase();
     const isLegacyPeriod = item.is_day_summary || periodSuffix || ["morning", "afternoon", "evening"].includes(category) ||
       /^\s*BUỔI\s+(SÁNG|CHIỀU|TỐI)\s*$/im.test(text);
+    dayObj.entries.push({
+      item,
+      text,
+      isLegacyPeriod
+    });
     if (isLegacyPeriod) {
       dayObj.activities.push(...splitLegacyItineraryActivities(text, item.category));
     } else if (text || rawTitle) {
@@ -172,7 +178,24 @@ async function buildDayItineraryFromItems(tourId, preloadedItems = null) {
       });
     }
   }
-  return Array.from(days.values());
+  return Array.from(days.values())
+    .sort((a, b) => a.day - b.day)
+    .map(day => {
+      if (day.entries.length === 1) {
+        const only = day.entries[0];
+        const hasStructuredMeta = Boolean(
+          only.isLegacyPeriod ||
+          only.item.day_title ||
+          only.item.dayTitle ||
+          only.item.start_time ||
+          only.item.startTime
+        );
+        if (!hasStructuredMeta && only.text) {
+          return { day: day.day, title: day.title, schedule: only.text };
+        }
+      }
+      return { day: day.day, title: day.title, activities: day.activities };
+    });
 }
 
 function splitLegacyItineraryActivities(rawText, category = "activity") {

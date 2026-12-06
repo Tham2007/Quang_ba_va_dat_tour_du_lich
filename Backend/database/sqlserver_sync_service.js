@@ -51,7 +51,11 @@ function normalizeItineraryDays(rawItinerary) {
         day: dayNum,
         day_number: dayNum,
         title: "",
+        schedule: "",
         activities: [],
+        morning: "",
+        afternoon: "",
+        evening: "",
         meals: item.meals || item.buaAn || 'Sáng, Trưa, Tối'
       });
     }
@@ -62,7 +66,9 @@ function normalizeItineraryDays(rawItinerary) {
     if (cleanTitle && (!d.title || d.title.startsWith(`Ngày ${dayNum}`))) {
       d.title = cleanTitle;
     }
-    if (Array.isArray(item.activities)) {
+    if (item.schedule) {
+      d.schedule = String(item.schedule).trim();
+    } else if (Array.isArray(item.activities)) {
       d.activities.push(...item.activities.map(activity => typeof activity === "string" ? {
         title: "",
         description: activity,
@@ -102,10 +108,20 @@ function normalizeItineraryDays(rawItinerary) {
 
 function itineraryRowValues(day) {
   const title = (day.title || `Khám phá ngày ${day.day}`).slice(0, 200);
-  const parts = (day.activities || []).map(activity => {
-    const heading = [activity.start_time, activity.title].filter(Boolean).join(" - ");
-    return [heading, activity.description].filter(Boolean).join(": ");
-  }).filter(Boolean);
+  let parts = [];
+  if (day.schedule) {
+    parts.push(day.schedule);
+  } else if (Array.isArray(day.activities) && day.activities.length > 0) {
+    parts = day.activities.map(activity => {
+      const heading = [activity.start_time, activity.title].filter(Boolean).join(" - ");
+      return [heading, activity.description].filter(Boolean).join(": ");
+    }).filter(Boolean);
+  } else {
+    if (day.morning) parts.push(`BUỔI SÁNG\n${day.morning}`);
+    if (day.afternoon) parts.push(`BUỔI CHIỀU\n${day.afternoon}`);
+    if (day.evening) parts.push(`BUỔI TỐI\n${day.evening}`);
+  }
+  if (day.description && parts.length === 0) parts.push(day.description);
   return {
     title,
     description: parts.length > 0 ? parts.join("\n") : "Chương trình chi tiết sẽ được cập nhật.",

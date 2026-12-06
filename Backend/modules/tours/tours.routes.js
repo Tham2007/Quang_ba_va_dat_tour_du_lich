@@ -89,9 +89,13 @@ function createToursRouter() {
     days.forEach((day, index) => {
       const dayNumber = Number(day.day || day.dayNumber || (index + 1));
       const title = day.title || `Ngày ${dayNumber}`;
-      if (day.morning) expanded.push({ dayNumber, sequence: 1, category: day.morningCategory || "transport", title: `${title} - Buổi sáng`, description: day.morning, location: "", startTime: null });
-      if (day.afternoon) expanded.push({ dayNumber, sequence: 2, category: day.afternoonCategory || "activity", title: `${title} - Buổi chiều`, description: day.afternoon, location: "", startTime: null });
-      if (day.evening) expanded.push({ dayNumber, sequence: 3, category: day.eveningCategory || "meal", title: `${title} - Buổi tối`, description: day.evening, location: "", startTime: null });
+      if (day.schedule) {
+        expanded.push({ dayNumber, sequence: 1, category: "activity", title, description: day.schedule, location: "", startTime: null });
+      } else {
+        if (day.morning) expanded.push({ dayNumber, sequence: 1, category: day.morningCategory || "transport", title: `${title} - Buổi sáng`, description: day.morning, location: "", startTime: null });
+        if (day.afternoon) expanded.push({ dayNumber, sequence: 2, category: day.afternoonCategory || "activity", title: `${title} - Buổi chiều`, description: day.afternoon, location: "", startTime: null });
+        if (day.evening) expanded.push({ dayNumber, sequence: 3, category: day.eveningCategory || "meal", title: `${title} - Buổi tối`, description: day.evening, location: "", startTime: null });
+      }
     });
     res.json(expanded);
   });

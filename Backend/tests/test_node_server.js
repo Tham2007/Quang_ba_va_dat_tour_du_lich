@@ -448,6 +448,17 @@ async function runTests() {
   passed++;
   console.log("[PASS] Tour detail resolves legacy IDs and reads persisted itinerary rows");
 
+  const timedItinerary = await buildDayItineraryFromItems("DL-TIMED", [
+    { day_number: 1, sequence: 1, title: "Vịnh Hạ Long", description: "08:00 - Đón khách\n09:30 - Tham quan" }
+  ]);
+  assert.deepEqual(timedItinerary, [{
+    day: 1,
+    title: "Vịnh Hạ Long",
+    schedule: "08:00 - Đón khách\n09:30 - Tham quan"
+  }]);
+  passed++;
+  console.log("[PASS] One-row timed itinerary is returned as a readable daily schedule");
+
   const identifierInputs = [];
   const userQueries = [];
   sqlServerService.setPool({
