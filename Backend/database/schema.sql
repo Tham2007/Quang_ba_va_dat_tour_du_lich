@@ -193,6 +193,44 @@ IF COL_LENGTH(N'dbo.THANHTOAN', N'GhiChu') IS NULL
     ALTER TABLE dbo.THANHTOAN ADD GhiChu NVARCHAR(500) NULL;
 GO
 
+DECLARE @LoaiGiaoDichConstraint NVARCHAR(MAX);
+SELECT @LoaiGiaoDichConstraint = definition
+FROM sys.check_constraints
+WHERE parent_object_id = OBJECT_ID(N'dbo.THANHTOAN')
+  AND name = N'CK_THANHTOAN_LoaiGiaoDich';
+
+IF @LoaiGiaoDichConstraint IS NULL
+   OR CHARINDEX(N'THANH_TOAN', @LoaiGiaoDichConstraint) = 0
+   OR CHARINDEX(N'HOAN_TIEN', @LoaiGiaoDichConstraint) = 0
+   OR CHARINDEX(N'NOT', UPPER(@LoaiGiaoDichConstraint)) > 0
+   OR CHARINDEX(N'<>', @LoaiGiaoDichConstraint) > 0
+   OR CHARINDEX(N'!=', @LoaiGiaoDichConstraint) > 0
+BEGIN
+    DECLARE @AllowedLoaiGiaoDich NVARCHAR(MAX) = N'N''THANH_TOAN'', N''HOAN_TIEN''';
+    DECLARE @ConstraintSql NVARCHAR(MAX);
+
+    SELECT @AllowedLoaiGiaoDich = @AllowedLoaiGiaoDich + COALESCE((
+        SELECT N',N' + QUOTENAME(existing.LoaiGiaoDich, '''')
+        FROM (
+            SELECT DISTINCT LoaiGiaoDich
+            FROM dbo.THANHTOAN
+            WHERE LoaiGiaoDich NOT IN (N'THANH_TOAN', N'HOAN_TIEN')
+        ) AS existing
+        FOR XML PATH(''), TYPE
+    ).value('.', 'NVARCHAR(MAX)'), N'');
+
+    IF @LoaiGiaoDichConstraint IS NOT NULL
+        ALTER TABLE dbo.THANHTOAN DROP CONSTRAINT CK_THANHTOAN_LoaiGiaoDich;
+
+    SET @ConstraintSql = N'
+        ALTER TABLE dbo.THANHTOAN WITH CHECK
+        ADD CONSTRAINT CK_THANHTOAN_LoaiGiaoDich
+        CHECK (LoaiGiaoDich IN (' + @AllowedLoaiGiaoDich + N'));
+        ALTER TABLE dbo.THANHTOAN CHECK CONSTRAINT CK_THANHTOAN_LoaiGiaoDich;';
+    EXEC sys.sp_executesql @ConstraintSql;
+END;
+GO
+
 IF OBJECT_ID(N'dbo.DANHGIA', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.DANHGIA (

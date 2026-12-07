@@ -79,6 +79,13 @@ async function runTests() {
     assert.match(schema, /CREATE INDEX IX_THANHTOAN_MaGiaoDich/);
     assert.doesNotMatch(schema, /CREATE UNIQUE INDEX UX_THANHTOAN_MaGiaoDich/);
   });
+  check("Payment transaction constraint accepts payments and refunds without rejecting legacy values", () => {
+    assert.match(schema, /CK_THANHTOAN_LoaiGiaoDich/);
+    assert.match(schema, /N''THANH_TOAN'', N''HOAN_TIEN''/);
+    assert.match(schema, /SELECT DISTINCT LoaiGiaoDich\s+FROM dbo\.THANHTOAN/);
+    assert.match(schema, /QUOTENAME\(existing\.LoaiGiaoDich, ''''\)/);
+    assert.match(schema, /WITH CHECK\s+ADD CONSTRAINT CK_THANHTOAN_LoaiGiaoDich/);
+  });
 
   const programmability = read("database/programmability.sql");
   const queries = read("database/queries.sql");
