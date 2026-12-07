@@ -91,7 +91,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await refreshAdminData();
   renderCurrentTab();
-  checkSqlServerStatus();
+  checkD1Status();
 
   // Tự động mở modal sửa tour nếu có yêu cầu (hỗ trợ điều hướng sâu)
   const autoTour = sessionStorage.getItem("autoOpenTourId");
@@ -2562,7 +2562,7 @@ async function handleToggleScheduleStatus(schId) {
         return;
       }
       if (!response?.success) {
-        showAdminToast(response?.error || "Không thể cập nhật trạng thái lịch trên SQL Server.", "error");
+        showAdminToast(response?.error || "Không thể cập nhật trạng thái lịch trên máy chủ.", "error");
         return;
       }
     }
@@ -2688,7 +2688,7 @@ async function handleSaveScheduleSubmit(e) {
       return;
     }
     if (!response?.success) {
-      showAdminToast(response?.error || "Không thể lưu lịch khởi hành lên máy chủ SQL Server.", "error");
+      showAdminToast(response?.error || "Không thể lưu lịch khởi hành lên máy chủ.", "error");
       return;
     }
     if (response?.success && response?.data) {
@@ -4403,56 +4403,37 @@ function showAdminToast(message, type = "info") {
 }
 
 // =============================================================================
-// IX. TRẠNG THÁI & KẾT NỐI TRỰC TIẾP MICROSOFT SQL SERVER
+// IX. TRẠNG THÁI KẾT NỐI CLOUDFLARE D1
 // =============================================================================
-async function checkSqlServerStatus() {
-  const btn = document.getElementById("sqlServerStatusBtn");
-  const icon = document.getElementById("sqlServerStatusIcon");
-  const txt = document.getElementById("sqlServerStatusText");
+async function checkD1Status() {
+  const btn = document.getElementById("d1StatusBtn");
+  const icon = document.getElementById("d1StatusIcon");
+  const txt = document.getElementById("d1StatusText");
   if (!btn || !icon || !txt) return;
 
   try {
     const res = await fetch("/api/v1/health/ready");
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
-    if (data.sqlServerConnected || data.sqlServerDiagnosticConnection) {
+    if (data.status === "ok" && data.catalogMode === "d1") {
       btn.className = "btn btn-outline-success btn-admin-sm";
       icon.className = "bi bi-database-check text-success";
-      txt.textContent = "SQL Server: Đã kết nối";
+      txt.textContent = "Cloudflare D1: Đã kết nối";
       txt.className = "text-success fw-bold";
     } else {
       btn.className = "btn btn-outline-danger btn-admin-sm";
       icon.className = "bi bi-database-x text-danger";
-      txt.textContent = data.sqlServerConfigured ? "SQL Server: Mất kết nối (Bấm để thử lại)" : "SQL Server: Chưa cấu hình Pass";
+      txt.textContent = "Cloudflare D1: Mất kết nối (Bấm để thử lại)";
       txt.className = "text-danger fw-bold";
     }
-  } catch (e) {
+  } catch {
     btn.className = "btn btn-outline-secondary btn-admin-sm";
     icon.className = "bi bi-database text-muted";
-    txt.textContent = "SQL Server: Offline";
+    txt.textContent = "Cloudflare D1: Offline";
     txt.className = "text-muted";
   }
 }
 
-async function handleReconnectSqlServer() {
-  showAdminToast("Đang kết nối tới máy chủ Microsoft SQL Server...", "info");
-  try {
-    const res = await fetch("/api/v1/admin/sqlserver/reconnect", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" }
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showAdminToast(data.message || "Kết nối SQL Server thành công!", "success");
-      await checkSqlServerStatus();
-      if (typeof refreshAdminData === "function") await refreshAdminData();
-      if (typeof renderCurrentTab === "function") renderCurrentTab();
-    } else {
-      showAdminToast(data.error || "Không thể kết nối SQL Server.", "error");
-      await checkSqlServerStatus();
-    }
-  } catch (err) {
-    showAdminToast("Lỗi gửi yêu cầu kết nối: " + err.message, "error");
-    await checkSqlServerStatus();
-  }
+async function handleRefreshD1Status() {
+  await checkD1Status();
 }

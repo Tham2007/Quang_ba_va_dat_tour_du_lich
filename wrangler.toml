@@ -1,0 +1,22 @@
+name = "delta-travel"
+main = "worker.js"
+compatibility_date = "2026-12-06"
+workers_dev = true
+
+[assets]
+directory = "./Frontend"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "delta-travel-db"
+database_id = "2f1ce76a-b1d7-4929-bc02-bff57f714f10"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "delta-travel-images"
+
+[triggers]
+crons = ["* * * * *"]
